@@ -5,6 +5,9 @@ name: behaviour-github-emulator
 # credential (emulator admin token, App keys, mint) is made for the run.
 
 on:
+  # Fork-only timing test of the shard list: not for upstream.
+  push:
+    branches: ['test/shard-repack-**']
   pull_request:
   # The merge queue needs every required check to report on its group, so
   # requiring behaviour-github-emulator needs it here too.
