@@ -65,7 +65,7 @@ func fetchable(url, sha string) bool {
 // renders runs that commit's scripts instead of main's (#7622). Any other
 // value builds an unstamped CLI.
 func cliBuildArgs(binary, headSHA string) []string {
-	args := []string{"build"}
+	args := []string{"build", "-cover"} // coverage spike, fork only
 	if fullCommitSHA.MatchString(headSHA) {
 		args = append(args, "-ldflags", "-X "+upstreamRefOverrideVar+"="+headSHA)
 	}

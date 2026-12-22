@@ -36,6 +36,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 STATE="${STATE_DIR:-${RUNNER_TEMP:-/tmp}/bt-github-emulator}"
 mkdir -p "$STATE"
+# Coverage spike (fork only): the instrumented fullsend binary writes here,
+# from the suite and from the workflow jobs the runners start.
+export GOCOVERDIR="$STATE/cover"
+mkdir -p "$GOCOVERDIR"
 FEATURES=("${@:-features/triage/triage.feature}")
 SUITE="${BT_SUITE:-behaviour}"
 case "$SUITE" in
@@ -439,4 +443,8 @@ status=0
   fi
 ) 2>&1 | tee "$STATE/bt-run.log" || status=$?
 phase suite
+# Coverage spike (fork only): what the fullsend binary ran in this job.
+echo "COVER counters: $(find "$GOCOVERDIR" -name 'covcounters.*' | wc -l) meta: $(find "$GOCOVERDIR" -name 'covmeta.*' | wc -l)"
+( cd "$ROOT" && go tool covdata percent -i="$GOCOVERDIR" 2>&1 | sed 's/^/COVPKG /' ) || true
+( cd "$ROOT" && go tool covdata func -i="$GOCOVERDIR" 2>&1 | awk '$NF != "0.0%"' | sed 's/^/COVFUNC /' ) || true
 exit "$status"
