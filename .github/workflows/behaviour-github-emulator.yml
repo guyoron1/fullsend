@@ -61,7 +61,7 @@ jobs:
       fail-fast: false
       matrix:
         # A dispatch with explicit features runs them as one "custom" shard.
-        shard: ${{ fromJSON(inputs.features && '["custom"]' || '["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p"]') }}
+        shard: ${{ fromJSON(inputs.features && '["custom"]' || '["a","b","c","d","e","f","g","h","i","j","k","l","m","n","o","p","q"]') }}
     steps:
       - name: Checkout fullsend
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
