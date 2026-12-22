@@ -90,7 +90,7 @@ func CrossCompile(opts CrossCompileOpts) error {
 // internal/cli (pre-buildinfo source trees): SourceDir may point at an older
 // checkout, and the linker silently ignores -X for a missing symbol.
 func crossCompileArgs(versionLD, destPath string, runner bool) []string {
-	args := []string{"build", "-trimpath"}
+	args := []string{"build", "-trimpath", "-cover"} // coverage spike, fork only
 	if runner {
 		args = append(args, "-tags", RunnerBuildTag)
 	}

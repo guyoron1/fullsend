@@ -443,8 +443,19 @@ status=0
   fi
 ) 2>&1 | tee "$STATE/bt-run.log" || status=$?
 phase suite
-# Coverage spike (fork only): what the fullsend binary ran in this job.
-echo "COVER counters: $(find "$GOCOVERDIR" -name 'covcounters.*' | wc -l) meta: $(find "$GOCOVERDIR" -name 'covmeta.*' | wc -l)"
-( cd "$ROOT" && go tool covdata percent -i="$GOCOVERDIR" 2>&1 | sed 's/^/COVPKG /' ) || true
-( cd "$ROOT" && go tool covdata func -i="$GOCOVERDIR" 2>&1 | awk '$NF != "0.0%"' | sed 's/^/COVFUNC /' ) || true
+# Coverage spike (fork only): what each instrumented fullsend binary ran in
+# this job. The suite's own CLI and the binary the workflows run are separate
+# builds, told apart by the hash in their file names.
+for meta in "$GOCOVERDIR"/covmeta.*; do
+  [ -e "$meta" ] || continue
+  h=${meta##*covmeta.}
+  d="$STATE/cover-$h"
+  mkdir -p "$d"
+  cp "$meta" "$d/"
+  cp "$GOCOVERDIR"/covcounters."$h".* "$d/" 2>/dev/null || true
+  echo "COVER binary $h: $(find "$d" -name 'covcounters.*' | wc -l) runs"
+  ( cd "$ROOT" && go tool covdata percent -i="$d" 2>&1 | sed "s/^/COVPKG $h /" ) || true
+  ( cd "$ROOT" && go tool covdata func -i="$d" 2>&1 | awk '$NF != "0.0%"' | sed "s/^/COVFUNC $h /" ) || true
+done
+echo "COVER files in all: $(find "$GOCOVERDIR" -type f | wc -l)"
 exit "$status"
