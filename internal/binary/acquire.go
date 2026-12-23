@@ -108,7 +108,7 @@ func ResolveForVendorFromRoot(rootPath, version, arch string) (AcquireResult, er
 		Version:      version,
 		Arch:         arch,
 		DestPath:     binaryPath,
-		VersionStamp: "-vendored",
+		VersionStamp: "-vendoredx",
 		SourceDir:    rootPath,
 		Runner:       true,
 	})
