@@ -456,6 +456,8 @@ for meta in "$GOCOVERDIR"/covmeta.*; do
   echo "COVER binary $h: $(find "$d" -name 'covcounters.*' | wc -l) runs"
   ( cd "$ROOT" && go tool covdata percent -i="$d" 2>&1 | sed "s/^/COVPKG $h /" ) || true
   ( cd "$ROOT" && go tool covdata func -i="$d" 2>&1 | awk '$NF != "0.0%"' | sed "s/^/COVFUNC $h /" ) || true
+  # Lines that ran, one block per line; *.log so the log upload picks it up.
+  ( cd "$ROOT" && go tool covdata textfmt -i="$d" -o="$d/lines.txt" && awk 'NR > 1 && $NF > 0' "$d/lines.txt" > "$STATE/coverlines-$h.log" ) || true
 done
 echo "COVER files in all: $(find "$GOCOVERDIR" -type f | wc -l)"
 exit "$status"
