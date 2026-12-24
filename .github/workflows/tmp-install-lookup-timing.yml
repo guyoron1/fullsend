@@ -1,0 +1,52 @@
+# Temporary, fork only: times the CLI installers before and after the 404 fix.
+name: tmp install lookup timing
+on:
+  push:
+    branches: [test/install-lookup-timing]
+permissions:
+  contents: read
+jobs:
+  install:
+    name: ${{ matrix.variant }} ${{ matrix.target }} ${{ matrix.n }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [before, after]
+        target: [commit, tag]
+        n: [1, 2]
+        include:
+          - {variant: before, action_ref: 09a35a33e605ccc964f78263e5be1ccae87dbe50}
+          - {variant: after, action_ref: 13090427beb1c01ec5215fc677d89d47c23dd37f}
+          - {target: commit, sha: 09a35a33e605ccc964f78263e5be1ccae87dbe50}
+          - {target: tag, sha: 37200325ef95ca66079f8f31ff19d69f51edac2f}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.action_ref }}
+          path: .act
+          persist-credentials: false
+      - name: MARK dispatch start
+        run: echo "MARK dispatch-start $(date +%s)"
+      - name: Install as the dispatch job does
+        uses: ./.act/.github/actions/install-fullsend-cli
+        with:
+          mode: upstream
+          workflow_repository: fullsend-ai/fullsend
+          workflow_sha: ${{ matrix.sha }}
+      - name: MARK dispatch end
+        run: |
+          echo "MARK dispatch-end $(date +%s)"
+          echo "MARK dispatch-version $(fullsend --version)"
+      - name: MARK agent start
+        run: echo "MARK agent-start $(date +%s)"
+      - name: Install as the agent job does
+        uses: ./.act
+        with:
+          agent: __install_only__
+          version: ${{ matrix.sha }}
+      - name: MARK agent end
+        run: |
+          echo "MARK agent-end $(date +%s)"
+          echo "MARK agent-version $(fullsend --version)"
