@@ -163,7 +163,7 @@ jobs:
           fi
           gh label create "fs:fix:no-fix" --repo "$REPO" \
             --description "Skip bot-triggered fix agent runs" --color "FBCA04" \
-            2>/dev/null || true
+            --force 2>/dev/null || true
           gh pr edit "$PR_NUMBER" --repo "$REPO" \
             --add-label "fs:fix:no-fix"
           gh pr comment "$PR_NUMBER" --repo "$REPO" \
