@@ -1,0 +1,79 @@
+diff --git a/internal/agentnew/render.go b/internal/agentnew/render.go
+index 9becc4cf4..306384c52 100644
+--- a/internal/agentnew/render.go
++++ b/internal/agentnew/render.go
+@@ -167,6 +167,7 @@ func buildHarness(opts Options, role Role) (*harness.Harness, error) {
+ 		Effort:         opts.Effort,
+ 		PostScript:     "scripts/post-" + opts.Name + ".sh",
+ 		TimeoutMinutes: opts.TimeoutMinutes,
++		ReadonlyRepo:   role.ReadonlyRepo,
+ 		Trigger:        opts.Trigger,
+ 		Env: &harness.EnvConfig{
+ 			Runner: map[string]string{
+@@ -177,10 +178,6 @@ func buildHarness(opts Options, role Role) (*harness.Harness, error) {
+ 			Sandbox: sandboxEnv,
+ 		},
+ 	}
+-	// Set only when true, so other roles get no readonly_repo line.
+-	if role.ReadonlyRepo {
+-		h.ReadonlyRepo = &role.ReadonlyRepo
+-	}
+ 	if opts.ValidationLoop {
+ 		h.ValidationLoop = &harness.ValidationLoop{
+ 			Script:         "scripts/validate-output-schema.sh",
+diff --git a/internal/cli/run.go b/internal/cli/run.go
+index 13e2898b4..b9fd7e58b 100644
+--- a/internal/cli/run.go
++++ b/internal/cli/run.go
+@@ -3108,7 +3108,7 @@ bootstrapSandbox:
+ 	// 8c. Make the target repo read-only if the harness opts in.
+ 	// Runs after all repo-directory writes (8a, 8a-2) are complete.
+ 	// Excludes .git/ so git operations (index.lock, etc.) still work.
+-	if h.RepoReadonly() {
++	if h.ReadonlyRepo {
+ 		// -prune skips .git traversal entirely; -not -type l prevents symlink traversal.
+ 		// chown ensures the sandbox user (run_as_user) owns .git/ after root-owned extraction.
+ 		chmodCmd := fmt.Sprintf(
+diff --git a/internal/harness/compose.go b/internal/harness/compose.go
+index d53f01257..a26312aee 100644
+--- a/internal/harness/compose.go
++++ b/internal/harness/compose.go
+@@ -1160,12 +1160,6 @@ func mergeBaseIntoChild(base, child *Harness) error {
+ 	if child.SandboxTimeoutSeconds == 0 {
+ 		child.SandboxTimeoutSeconds = base.SandboxTimeoutSeconds
+ 	}
+-	// ReadonlyRepo inherits like the other scalars, so a base that makes the
+-	// checkout read-only keeps it read-only (#7360). It is a pointer so that
+-	// a child's explicit false is a value that wins, not an unset field.
+-	if child.ReadonlyRepo == nil {
+-		child.ReadonlyRepo = base.ReadonlyRepo
+-	}
+ 
+ 	// Skills: base + child with child-overrides-base by skill identity
+ 	// (declared SKILL.md name, else basename). A child skill whose identity
+diff --git a/internal/harness/harness.go b/internal/harness/harness.go
+index 91417dc4c..fea849567 100644
+--- a/internal/harness/harness.go
++++ b/internal/harness/harness.go
+@@ -242,12 +242,6 @@ type TraceConfig struct {
+ 	Enabled *bool `yaml:"enabled,omitempty"` // default: true
+ }
+ 
+-// RepoReadonly reports whether the checked-out repository is made read-only
+-// in the sandbox (default: false).
+-func (h *Harness) RepoReadonly() bool {
+-	return BoolDefault(h.ReadonlyRepo, false)
+-}
+-
+ // BoolDefault returns the value of a *bool, or the default if nil.
+ func BoolDefault(b *bool, def bool) bool {
+ 	if b == nil {
+@@ -413,7 +407,7 @@ type Harness struct {
+ 	RunnerEnv              map[string]string       `yaml:"runner_env,omitempty"`
+ 	Env                    *EnvConfig              `yaml:"env,omitempty"`
+ 	TimeoutMinutes         int                     `yaml:"timeout_minutes,omitempty"`
+-	ReadonlyRepo           *bool                   `yaml:"readonly_repo,omitempty"` // nil = unset: inherited from base, else false
++	ReadonlyRepo           bool                    `yaml:"readonly_repo,omitempty"`
+ 	SandboxTimeoutSeconds  int                     `yaml:"sandbox_timeout_seconds,omitempty"`
+ 	Security               *SecurityConfig         `yaml:"security,omitempty"`
+ 	AllowedRemoteResources []string                `yaml:"allowed_remote_resources,omitempty"`

@@ -1,0 +1,31 @@
+# Trial: what would Auryn pick for old bugs whose broken scenarios we already know? Runs no tests.
+name: auryn-trial
+on:
+  push:
+    branches: [test/auryn-trial]
+permissions:
+  contents: read
+jobs:
+  pick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: trial, persist-credentials: false}
+      - uses: actions/checkout@v4
+        with: {path: fullsend, ref: 63f29f6aacfb24d9fb215321c3530ba549a32b2c, persist-credentials: false}
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      - run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q "auryn-core[embedded]==1.9.14" "auryn-go==1.9.14"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+      - run: python trial/trial.py fullsend trial ${{ matrix.part }} 4
+        env: {AURYN_HOME: "${{ runner.temp }}/auryn-home", DO_NOT_TRACK: "1"}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "picks-${{ matrix.part }}", path: out/, if-no-files-found: warn}

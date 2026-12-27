@@ -1,0 +1,17 @@
+diff --git a/internal/scaffold/fullsend-repo/profiles/fullsend-github-ro.yaml b/internal/scaffold/fullsend-repo/profiles/fullsend-github-ro.yaml
+index 2a584694b..03b42955c 100644
+--- a/internal/scaffold/fullsend-repo/profiles/fullsend-github-ro.yaml
++++ b/internal/scaffold/fullsend-repo/profiles/fullsend-github-ro.yaml
+@@ -14,12 +14,6 @@ endpoints:
+     protocol: rest
+     access: read-only
+     enforcement: enforce
+-  - host: api.github.com
+-    port: 443
+-    protocol: graphql
+-    access: read-only
+-    enforcement: enforce
+-    path: "/graphql"
+   - host: github.com
+     port: 443
+     protocol: rest

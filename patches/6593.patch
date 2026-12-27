@@ -1,0 +1,12 @@
+diff --git a/internal/cli/run.go b/internal/cli/run.go
+index 13e2898b4..5b940c4e0 100644
+--- a/internal/cli/run.go
++++ b/internal/cli/run.go
+@@ -1788,7 +1788,6 @@ func runAgent(ctx context.Context, agentName, fullsendDir, outputBase, targetRep
+ 					status = "cancelled"
+ 				} else if runErr != nil {
+ 					status = "failure"
+-					detail = runErr.Error()
+ 				} else if runSkipped {
+ 					status = "skipped"
+ 					detail = runSkipReason

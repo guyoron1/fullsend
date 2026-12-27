@@ -1,0 +1,76 @@
+diff --git a/internal/cli/run.go b/internal/cli/run.go
+index 13e2898b4..7dda4a588 100644
+--- a/internal/cli/run.go
++++ b/internal/cli/run.go
+@@ -8639,13 +8639,7 @@ type tokenVar struct {
+ // the minted token for every role. GITHUB_TOKEN is included so a caller
+ // workflow that exports it does not leave the job token in place for tools
+ // that read it instead of GH_TOKEN, or for pre/post scripts (#8530).
+-// GH_ENTERPRISE_TOKEN and GITHUB_ENTERPRISE_TOKEN are included because gh
+-// reads those instead of GH_TOKEN/GITHUB_TOKEN for any host other than
+-// github.com and *.ghe.com (GitHub Enterprise Server); without them gh on
+-// such a host keeps the caller's credential after the mint (#8952). They
+-// are set unconditionally, so no host detection is needed; gh ignores them
+-// for github.com.
+-var agentTokenEnvVars = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
++var agentTokenEnvVars = []string{"GH_TOKEN", "GITHUB_TOKEN"}
+ 
+ // roleTokenVars maps canonical role names to the additional env vars they
+ // require beyond agentTokenEnvVars. These match the vars declared in
+@@ -8848,10 +8842,9 @@ func mintAgentToken(ctx context.Context, role, mintURL, forgePlatform string, pr
+ // The caller should defer cleanup() to clear tokens from the process env.
+ // forgePlatform controls platform-specific env vars: PUSH_TOKEN_SOURCE is
+ // set to "github-app" for GitHub and "pat" for GitLab.
+-// The minted token replaces every agentTokenEnvVars name (GH_TOKEN,
+-// GITHUB_TOKEN, GH_ENTERPRISE_TOKEN and GITHUB_ENTERPRISE_TOKEN); cleanup
+-// restores each to its value before this call, or unsets it if it was
+-// unset (#8530, #8952).
++// The minted token replaces every agentTokenEnvVars name (GH_TOKEN and
++// GITHUB_TOKEN); cleanup restores each to its value before this call, or
++// unsets it if it was unset (#8530).
+ // On GitHub Actions the pre-mint GH_TOKEN (or, when that is unset or empty,
+ // the pre-mint GITHUB_TOKEN) is copied to GH_WORKFLOW_TOKEN for provider
+ // credential expansion (#6649) and the runner's ghcr.io image pull (#9019);
+@@ -8952,9 +8945,8 @@ func mintAgentTokenAtLevel(ctx context.Context, role, mintURL, forgePlatform, le
+ 			}
+ 		}
+ 	}
+-	// GITHUB_TOKEN and the enterprise names are set even when the caller
+-	// did not export them, so no tool that reads one instead of GH_TOKEN
+-	// keeps the job token (#8530), whichever host gh targets (#8952).
++	// GITHUB_TOKEN is set even when the caller did not export it, so no
++	// tool that reads it instead of GH_TOKEN keeps the job token (#8530).
+ 	for _, name := range agentTokenEnvVars {
+ 		os.Setenv(name, result.Token)
+ 	}
+diff --git a/internal/cli/runner_secrets.go b/internal/cli/runner_secrets.go
+index 59f5e571d..aba704bc0 100644
+--- a/internal/cli/runner_secrets.go
++++ b/internal/cli/runner_secrets.go
+@@ -75,21 +75,17 @@ var workflowSetEnvNames = []string{
+ }
+ 
+ // runnerSecretRefusedNames are minted role tokens and other runner-owned
+-// names outside the refused families: every agentTokenEnvVars name (GH_TOKEN,
+-// GITHUB_TOKEN, GH_ENTERPRISE_TOKEN, GITHUB_ENTERPRISE_TOKEN), every role
+-// token in roleTokenVars, GITLAB_TOKEN, PATH and workflowSetEnvNames.
+-// oidcDenyKeys, providerOnlyKeys and reservedSandboxKeys are refused as well
++// names outside the refused families: GH_TOKEN, every role token in
++// roleTokenVars, GITLAB_TOKEN, PATH and workflowSetEnvNames. oidcDenyKeys,
++// providerOnlyKeys and reservedSandboxKeys are refused as well
+ // (runnerSecretNameRefused), which keeps GH_WORKFLOW_TOKEN (ADR 0114)
+-// unforgeable. Deriving the agent token names from agentTokenEnvVars keeps
+-// this set from drifting when the mint takes over another name (#8952).
++// unforgeable.
+ var runnerSecretRefusedNames = func() map[string]bool {
+ 	names := map[string]bool{
++		"GH_TOKEN":     true,
+ 		"GITLAB_TOKEN": true,
+ 		"PATH":         true,
+ 	}
+-	for _, n := range agentTokenEnvVars {
+-		names[n] = true
+-	}
+ 	for _, n := range workflowSetEnvNames {
+ 		names[n] = true
+ 	}

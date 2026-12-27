@@ -1,0 +1,27 @@
+diff --git a/.github/workflows/fullsend.yaml b/.github/workflows/fullsend.yaml
+index 42c860975..97b549525 100644
+--- a/.github/workflows/fullsend.yaml
++++ b/.github/workflows/fullsend.yaml
+@@ -163,7 +163,7 @@ jobs:
+           fi
+           gh label create "fs:fix:no-fix" --repo "$REPO" \
+             --description "Skip bot-triggered fix agent runs" --color "FBCA04" \
+-            2>/dev/null || true
++            --force 2>/dev/null || true
+           gh pr edit "$PR_NUMBER" --repo "$REPO" \
+             --add-label "fs:fix:no-fix"
+           gh pr comment "$PR_NUMBER" --repo "$REPO" \
+diff --git a/internal/scaffold/fullsend-repo/templates/shim-per-repo.yaml b/internal/scaffold/fullsend-repo/templates/shim-per-repo.yaml
+index 2f68c6545..b2c9c7e37 100644
+--- a/internal/scaffold/fullsend-repo/templates/shim-per-repo.yaml
++++ b/internal/scaffold/fullsend-repo/templates/shim-per-repo.yaml
+@@ -1,7 +1,8 @@
+ ---
+ # fullsend shim workflow (per-repo installation mode)
+ # Routes events to agent workflows via reusable-dispatch.yml.
+-# All agent execution happens in this repository's context.
++# All agent execution happens in this repo's context — no external
++# repository-level config is used; no external config repo is needed.
+ #
+ # Security: pull request events use pull_request, not pull_request_target
+ # (GitHub blocks pull_request_target by default in public repositories;

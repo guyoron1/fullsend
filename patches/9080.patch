@@ -1,0 +1,230 @@
+diff --git a/internal/runtime/codex_hook/fullsend-codex-hook.py b/internal/runtime/codex_hook/fullsend-codex-hook.py
+index 4a6f09180..3fe6553b0 100644
+--- a/internal/runtime/codex_hook/fullsend-codex-hook.py
++++ b/internal/runtime/codex_hook/fullsend-codex-hook.py
+@@ -71,7 +71,6 @@ cases (tirith).
+ from __future__ import annotations
+ 
+ import contextlib
+-import difflib
+ import hashlib
+ import json
+ import os
+@@ -178,9 +177,6 @@ SPAWN_DEFAULT_ROLE = "default"
+ # so this line is the only one, and the runner reconciles it against the
+ # spawns that completed.
+ SPAWN_ADMIT_FINDING = "codex_spawn_guard_admit"
+-# Logged for every denied multi-agent call; the runner prints these lines in
+-# the run's own output, so a selected sub-agent that never ran is visible.
+-SPAWN_DENY_FINDING = "codex_spawn_guard_block"
+ # Codex kills a handler at the hooks.json timeout without treating that as
+ # a block, so the guard denies on its own, shorter clock.
+ SPAWN_GUARD_DEADLINE_S = HANDLER_TIMEOUT_S - BUDGET_MARGIN_S
+@@ -741,7 +737,7 @@ def run_pre_tool_use(scripts: list[str], hook_input: dict[str, Any], tool_name:
+ def _spawn_guard_deadline_passed(signum: int, frame: object) -> None:
+     """SIGALRM: deny on the guard's deadline. _exit ends the process here so
+     nothing up the interrupted call stack can swallow the exit."""
+-    log_finding(SPAWN_DENY_FINDING, "critical", SPAWN_GUARD_DEADLINE_REASON, "block")
++    log_finding("codex_spawn_guard_block", "critical", SPAWN_GUARD_DEADLINE_REASON, "block")
+     with contextlib.suppress(SystemExit):
+         block(SPAWN_GUARD_DEADLINE_REASON)
+     os._exit(2)
+@@ -843,42 +839,10 @@ def spawn_policy(hook_input: dict[str, Any], registered: dict[str, str]) -> str
+             )
+     role = args.get("agent_type", SPAWN_DEFAULT_ROLE)
+     if not isinstance(role, str) or f"agents/{role}.toml" not in registered:
+-        return unregistered_role_reason(role, registered)
++        return f"fullsend: spawn_agent role {role!r} is not one the runner registered"
+     return None
+ 
+ 
+-def unregistered_role_reason(role: Any, registered: dict[str, str]) -> str:
+-    """The deny reason for an agent_type that names no registered role. It
+-    lists the registered roles and the closest one, so a short or mistyped
+-    name can be matched to the registered one."""
+-    roles = sorted(
+-        key[len("agents/") : -len(".toml")]
+-        for key in registered
+-        if key.startswith("agents/") and key.endswith(".toml")
+-    )
+-    reason = f"fullsend: spawn_agent role {role!r} is not one the runner registered"
+-    if not roles:
+-        return reason + "; no role is registered"
+-    match = closest_role(role, roles)
+-    if match is not None:
+-        reason += f"; did you mean {match!r}?"
+-    return f"{reason}; registered roles: {', '.join(roles)}"
+-
+-
+-def closest_role(role: Any, roles: list[str]) -> str | None:
+-    """The one registered role a mistyped agent_type most likely meant: the
+-    only role that contains it (a short name such as 'intent' for
+-    'intent-coherence'), else the closest spelling, else None."""
+-    if not isinstance(role, str) or not role.strip():
+-        return None
+-    needle = role.strip().lower()
+-    containing = [name for name in roles if needle in name.lower()]
+-    if len(containing) == 1:
+-        return containing[0]
+-    close = difflib.get_close_matches(needle, roles, n=1)
+-    return close[0] if close else None
+-
+-
+ def run_spawn_guard(hook_input: dict[str, Any]) -> None:
+     """Admit (exit 0) or deny (exit 2, reason on stderr) a multi-agent tool
+     call. Every path but the admit path ends in block()."""
+@@ -886,12 +850,12 @@ def run_spawn_guard(hook_input: dict[str, Any]) -> None:
+     if tool in SPAWN_GUARD_PASS:
+         if "agent_id" in hook_input or "agent_type" in hook_input:
+             denied = f"fullsend: {tool!r} is not allowed from a child (fail closed)"
+-            log_finding(SPAWN_DENY_FINDING, "critical", denied, "block")
++            log_finding("codex_spawn_guard_block", "critical", denied, "block")
+             block(denied)
+         sys.exit(0)
+     deadline = arm_spawn_guard_deadline()
+     if deadline is not None:
+-        log_finding(SPAWN_DENY_FINDING, "critical", deadline, "block")
++        log_finding("codex_spawn_guard_block", "critical", deadline, "block")
+         block(deadline)
+     registered = expected_digests(SPAWN_DIGESTS_ENV)
+     if registered is None:
+@@ -902,7 +866,7 @@ def run_spawn_guard(hook_input: dict[str, Any]) -> None:
+     else:
+         reason = verify_spawn_files(registered) or spawn_policy(hook_input, registered)
+     if reason is not None:
+-        log_finding(SPAWN_DENY_FINDING, "critical", reason, "block")
++        log_finding("codex_spawn_guard_block", "critical", reason, "block")
+         block(reason)
+     # spawn_policy validated tool_input and agent_type above.
+     role = hook_input["tool_input"].get("agent_type", SPAWN_DEFAULT_ROLE)
+diff --git a/internal/runtime/codex_integrity.go b/internal/runtime/codex_integrity.go
+index 6c5b6ae3a..1891c86d9 100644
+--- a/internal/runtime/codex_integrity.go
++++ b/internal/runtime/codex_integrity.go
+@@ -77,10 +77,6 @@ type codexRunnerHeldDigestSet struct {
+ 	// The findings log the admission cross-check compares it with persists
+ 	// across them too.
+ 	CompletedSpawns int
+-
+-	// ReportedDenials is how many of the findings log's spawn-guard denials
+-	// the run has printed, so each iteration prints only its own.
+-	ReportedDenials int
+ }
+ 
+ // delegating reports whether Bootstrap registered native sub-agent roles for
+diff --git a/internal/runtime/codex_run.go b/internal/runtime/codex_run.go
+index 081d9c569..5e25b271d 100644
+--- a/internal/runtime/codex_run.go
++++ b/internal/runtime/codex_run.go
+@@ -732,12 +732,6 @@ func (r CodexRuntime) Run(ctx context.Context, params RunParams, printer *ui.Pri
+ 		}
+ 		printer.StepWarn(msg + "; the progress log is incomplete")
+ 	}
+-	// A denied spawn emits no stream item; print the guard's denials so a
+-	// selected sub-agent that never ran shows in the run's own output.
+-	if checkSpawns {
+-		digests.ReportedDenials = reportCodexSpawnDenials(params.SandboxName, printer, digests.ReportedDenials, params.ProgressVerbosity)
+-		recordRunnerHeldDigests(params.SandboxName, digests)
+-	}
+ 	if childIDs.UnreadSpawn {
+ 		return exitCode, fmt.Errorf("%s: a spawn_agent item longer than %d bytes could not be read", codexSpawnWithoutAdmission, streamBufSize)
+ 	}
+diff --git a/internal/runtime/codex_subagents.go b/internal/runtime/codex_subagents.go
+index 990966fbd..cd152c877 100644
+--- a/internal/runtime/codex_subagents.go
++++ b/internal/runtime/codex_subagents.go
+@@ -13,7 +13,6 @@ import (
+ 	"time"
+ 
+ 	"github.com/fullsend-ai/fullsend/internal/sandbox"
+-	"github.com/fullsend-ai/fullsend/internal/ui"
+ )
+ 
+ // Native child accounting for the Codex runtime. A child's tokens never reach
+@@ -487,13 +486,6 @@ const codexSpawnAdmitFinding = "codex_spawn_guard_admit"
+ // codexFindingsLogPath is the adapter's FINDINGS_PATH.
+ const codexFindingsLogPath = sandbox.SandboxWorkspace + "/.security/findings.jsonl"
+ 
+-// codexSpawnDenyFinding is the adapter's SPAWN_DENY_FINDING.
+-const codexSpawnDenyFinding = "codex_spawn_guard_block"
+-
+-// codexSpawnDenialsPrinted bounds the denials printed per iteration; the
+-// rest are counted in one line.
+-const codexSpawnDenialsPrinted = 20
+-
+ // codexSpawnWithoutAdmission starts the cross-check's error.
+ const codexSpawnWithoutAdmission = "codex_spawn_without_admission"
+ 
+@@ -728,72 +720,3 @@ func checkCodexSpawnAdmissions(sandboxName, primary string, senders []string, co
+ 	}
+ 	return err
+ }
+-
+-// The denials report. The hook logs every denied multi-agent call, not only
+-// a spawn: a root resume_agent or send_message and a child's wait_agent too.
+-// Codex shows the guard's deny reason to the parent
+-// only; the stream carries no item for a denied spawn, so without this a
+-// selected sub-agent that never ran leaves no trace in the run's own output
+-// (#9073). The findings log is agent-writable, so this is visibility, not
+-// policy: a planted line only adds a warning, and a truncated log hides
+-// denials from it.
+-
+-// codexSpawnDenialsReadCommand prints the findings log's lines that name a
+-// spawn-guard deny, bounded like the admissions read.
+-func codexSpawnDenialsReadCommand(findingsLog string) string {
+-	return fmt.Sprintf(`command -p grep -a -e %s -- %s 2>/dev/null | command -p head -c %d`,
+-		shellQuote(`"`+codexSpawnDenyFinding+`"`), shellQuote(findingsLog), codexChildUsageMaxBytes)
+-}
+-
+-// parseCodexSpawnDenials returns the detail of each line that decodes as a
+-// finding named codexSpawnDenyFinding, in log order.
+-func parseCodexSpawnDenials(data []byte) []string {
+-	var details []string
+-	for line := range bytes.Lines(data) {
+-		var finding struct {
+-			Name   string `json:"name"`
+-			Detail string `json:"detail"`
+-		}
+-		if json.Unmarshal(line, &finding) == nil && finding.Name == codexSpawnDenyFinding {
+-			details = append(details, finding.Detail)
+-		}
+-	}
+-	return details
+-}
+-
+-// reportCodexSpawnDenials prints, as warnings, the spawn denials the
+-// findings log gained since the run's earlier iterations (reported of them
+-// were printed already), and returns the log's denial count. The log
+-// persists across iterations. A failed read is a warning, and returns
+-// reported unchanged. Each warning goes through detailWarning: at the quiet
+-// progress level (ADR 0163) a denial prints without its reason, because the
+-// reason comes from a file the agent can write.
+-func reportCodexSpawnDenials(sandboxName string, printer *ui.Printer, reported int, progressVerbosity string) int {
+-	stdout, stderr, exitCode, err := sandbox.Exec(sandboxName, codexSpawnDenialsReadCommand(codexFindingsLogPath), 10*time.Second)
+-	if err == nil && exitCode != 0 {
+-		err = fmt.Errorf("exited %d: %s", exitCode, strings.TrimSpace(sanitizeOutput(stderr)))
+-	}
+-	if err != nil {
+-		printer.StepWarn(detailWarning("Could not read the spawn guard's denials", redactSummary(sanitizeOutput(err.Error())), progressVerbosity))
+-		return reported
+-	}
+-	// Past the cap every iteration reads the same first bytes, so a later
+-	// denial would print nothing; name the cut like the other reads do. The
+-	// line carries no agent text, so it prints at every progress level.
+-	if len(stdout) >= codexChildUsageMaxBytes {
+-		printer.StepWarn(fmt.Sprintf("The spawn guard's denials read was cut at %d bytes; denials past the cut are not reported", codexChildUsageMaxBytes))
+-	}
+-	denials := parseCodexSpawnDenials([]byte(stdout))
+-	if len(denials) <= reported {
+-		return len(denials)
+-	}
+-	fresh := denials[reported:]
+-	for i, detail := range fresh {
+-		if i == codexSpawnDenialsPrinted {
+-			printer.StepWarn(fmt.Sprintf("%d more multi-agent call(s) denied; see %s", len(fresh)-i, codexFindingsLogPath))
+-			break
+-		}
+-		printer.StepWarn(detailWarning("Multi-agent call denied by the runner's spawn guard", redactSummary(sanitizeOutput(detail)), progressVerbosity))
+-	}
+-	return len(denials)
+-}

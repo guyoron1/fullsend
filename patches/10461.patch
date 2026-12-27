@@ -1,0 +1,408 @@
+diff --git a/internal/cli/issues_field.go b/internal/cli/issues_field.go
+index 607aba075..252f780c3 100644
+--- a/internal/cli/issues_field.go
++++ b/internal/cli/issues_field.go
+@@ -101,14 +101,10 @@ type issuesFieldConfig struct {
+ const issuesFieldLongCommon = `
+ Fields are named and typed: a type is string, number, or date (date
+ values are YYYY-MM-DD). A tracker single-select field is read and written
+-as a string holding the option's value. Write the type as string/select
+-(e.g. "Confidence:string/select=High") to require a single-select field:
+-a text or other field fails with a validation error, even when named by
+-ID, and on Jira the single select is picked among custom fields sharing
+-the name. Hidden fields cannot require a kind. Name each field with a
+-repeated --field flag. All the fields of one command are either visible
+-or hidden (--hidden), so one call handles one kind of storage. A field is
+-named at most once.
++as a string holding the option's value. Name each field with a repeated
++--field flag. All the fields of one command are either visible or hidden
++(--hidden), so one call handles one kind of storage. A field is named at
++most once.
+ 
+ A visible field (the default) is a field shown in the tracker. On Jira it
+ is an issue field looked up by display name, or by field ID such as
+@@ -163,16 +159,15 @@ hidden value stored as another type. A Jira select option that cannot be
+ checked because the field is missing from the issue's edit metadata is
+ also reported as not valid.
+ 
+-Each --field is NAME or NAME:TYPE (TYPE may be string/select). Without a
+-type the field's own type is used. The text after the last colon is taken
+-as the type only when it is string, number, date, or string/select, so a
+-name may itself contain colons.
++Each --field is NAME or NAME:TYPE. Without a type the field's own type is
++used. The text after the last colon is taken as the type only when it is
++string, number, or date, so a name may itself contain colons.
+ ` + issuesFieldLongCommon + fromURLHelp(false),
+ 		RunE: func(cmd *cobra.Command, args []string) error {
+ 			return runIssuesGetFields(cmd.Context(), &cfg)
+ 		},
+ 	}
+-	addIssuesFieldFlags(cmd, &cfg, "field to read, as NAME or NAME:TYPE, where TYPE is string, number, date, or string/select (repeatable, required)")
++	addIssuesFieldFlags(cmd, &cfg, "field to read, as NAME or NAME:TYPE (repeatable, required)")
+ 	return cmd
+ }
+ 
+@@ -190,9 +185,9 @@ resolved and every value validated before anything is written.
+ 
+ Each --field is NAME:TYPE=VALUE: the text before the first "=" is the name
+ and type, split at the last colon, so a name may contain colons but not
+-"=". TYPE may be string/select to require a single select. The value is
+-everything after the first "=", parsed according to the type. Quote the
+-flag so the shell keeps spaces, e.g. --field "RICE Score:number=12.5".
++"=". The value is everything after the first "=", parsed according to the
++type. Quote the flag so the shell keeps spaces, e.g.
++--field "RICE Score:number=12.5".
+ 
+ Jira visible fields, GitHub issue fields, GitHub hidden fields, GitLab
+ visible fields, and GitLab hidden fields are written in one request, so
+@@ -217,7 +212,7 @@ project, whether refused by allowed_targets or by the tracker with HTTP
+ 			return runIssuesSetFields(cmd.Context(), &cfg)
+ 		},
+ 	}
+-	addIssuesFieldFlags(cmd, &cfg, "field to write, as NAME:TYPE=VALUE, where TYPE is string, number, date, or string/select (repeatable, required)")
++	addIssuesFieldFlags(cmd, &cfg, "field to write, as NAME:TYPE=VALUE (repeatable, required)")
+ 	return cmd
+ }
+ 
+@@ -235,25 +230,22 @@ func addIssuesFieldFlags(cmd *cobra.Command, cfg *issuesFieldConfig, fieldUsage
+ 	_ = cmd.MarkFlagRequired("field")
+ }
+ 
+-// parseGetFieldFlag parses a get-fields --field value, NAME, NAME:TYPE, or
+-// NAME:TYPE/KIND.
++// parseGetFieldFlag parses a get-fields --field value, NAME or NAME:TYPE.
+ func parseGetFieldFlag(s string, hidden bool) (tracker.FieldSpec, error) {
+ 	name := s
+ 	var typ tracker.FieldType
+-	var kind tracker.FieldKind
+ 	if i := strings.LastIndex(s, ":"); i >= 0 {
+-		if t, k, err := tracker.ParseFieldTypeKind(s[i+1:]); err == nil && t != "" {
+-			name, typ, kind = s[:i], t, k
++		if t, err := tracker.ParseFieldType(s[i+1:]); err == nil && t != "" {
++			name, typ = s[:i], t
+ 		}
+ 	}
+ 	if err := tracker.ValidateFieldName(name); err != nil {
+ 		return tracker.FieldSpec{}, err
+ 	}
+-	return tracker.FieldSpec{Name: name, Type: typ, Kind: kind, Hidden: hidden}, nil
++	return tracker.FieldSpec{Name: name, Type: typ, Hidden: hidden}, nil
+ }
+ 
+-// parseSetFieldFlag parses a set-fields --field value, NAME:TYPE=VALUE or
+-// NAME:TYPE/KIND=VALUE.
++// parseSetFieldFlag parses a set-fields --field value, NAME:TYPE=VALUE.
+ func parseSetFieldFlag(s string, hidden bool) (tracker.FieldAssignment, error) {
+ 	head, value, ok := strings.Cut(s, "=")
+ 	if !ok {
+@@ -264,7 +256,7 @@ func parseSetFieldFlag(s string, hidden bool) (tracker.FieldAssignment, error) {
+ 		return tracker.FieldAssignment{}, fmt.Errorf("--field %q must be NAME:TYPE=VALUE; the type is missing: %w", s, tracker.ErrFieldInvalid)
+ 	}
+ 	name := head[:i]
+-	typ, kind, err := tracker.ParseFieldTypeKind(head[i+1:])
++	typ, err := tracker.ParseFieldType(head[i+1:])
+ 	if err != nil {
+ 		return tracker.FieldAssignment{}, err
+ 	}
+@@ -274,7 +266,7 @@ func parseSetFieldFlag(s string, hidden bool) (tracker.FieldAssignment, error) {
+ 	if err := tracker.ValidateFieldName(name); err != nil {
+ 		return tracker.FieldAssignment{}, err
+ 	}
+-	return tracker.FieldAssignment{Spec: tracker.FieldSpec{Name: name, Type: typ, Kind: kind, Hidden: hidden}, Value: value}, nil
++	return tracker.FieldAssignment{Spec: tracker.FieldSpec{Name: name, Type: typ, Hidden: hidden}, Value: value}, nil
+ }
+ 
+ // issueFieldTarget is the resolved target of a field command.
+diff --git a/internal/tracker/field.go b/internal/tracker/field.go
+index 924f3e94c..1ac06d88a 100644
+--- a/internal/tracker/field.go
++++ b/internal/tracker/field.go
+@@ -45,83 +45,6 @@ func ParseFieldType(s string) (FieldType, error) {
+ 	return "", fmt.Errorf("invalid field type %q: expected string, number, or date: %w", s, ErrFieldInvalid)
+ }
+ 
+-// FieldKind is an optional constraint on the kind of tracker field a
+-// FieldSpec names, beyond the type its value is read and written as. For
+-// example, a single select and a text field are both read and written as
+-// FieldString; FieldKindSelect requires the single select.
+-type FieldKind string
+-
+-// The field kinds a FieldSpec can require.
+-const (
+-	// FieldKindSelect requires a single-select field (a Jira "option"
+-	// field, a GitHub single-select field, or a GitLab single-select
+-	// custom field). Its value is the option's value, a FieldString.
+-	FieldKindSelect FieldKind = "select"
+-)
+-
+-// FieldKinds lists the valid FieldKind values.
+-var FieldKinds = []FieldKind{FieldKindSelect}
+-
+-// label describes the kind in messages.
+-func (k FieldKind) label() string {
+-	if k == FieldKindSelect {
+-		return "single select"
+-	}
+-	return string(k)
+-}
+-
+-// ParseFieldTypeKind parses a field type with an optional kind
+-// constraint, TYPE or TYPE/KIND (e.g. "string/select"). The type is parsed
+-// as by ParseFieldType; the kind must be one of FieldKinds and requires a
+-// type that can hold it.
+-func ParseFieldTypeKind(s string) (FieldType, FieldKind, error) {
+-	t, k, hasKind := strings.Cut(s, "/")
+-	typ, err := ParseFieldType(t)
+-	if err != nil {
+-		return "", "", err
+-	}
+-	if !hasKind {
+-		return typ, "", nil
+-	}
+-	var kind FieldKind
+-	for _, fk := range FieldKinds {
+-		if string(fk) == k {
+-			kind = fk
+-		}
+-	}
+-	if kind == "" {
+-		return "", "", fmt.Errorf("invalid field kind %q in %q: expected select: %w", k, s, ErrFieldInvalid)
+-	}
+-	if err := checkFieldKind(typ, kind); err != nil {
+-		return "", "", err
+-	}
+-	return typ, kind, nil
+-}
+-
+-// checkFieldKind checks that a field of type typ can have kind: a single
+-// select holds a FieldString.
+-func checkFieldKind(typ FieldType, kind FieldKind) error {
+-	switch kind {
+-	case "":
+-		return nil
+-	case FieldKindSelect:
+-		if typ != FieldString {
+-			return fmt.Errorf("field kind %q requires type string, not %q: %w", kind, typ, ErrFieldInvalid)
+-		}
+-		return nil
+-	}
+-	return fmt.Errorf("invalid field kind %q: expected select: %w", kind, ErrFieldInvalid)
+-}
+-
+-// fieldConstraintLabel describes, in messages, what a field must be to
+-// match type typ and kind (e.g. "holds a number", "is a single select").
+-func fieldConstraintLabel(typ FieldType, kind FieldKind) string {
+-	if kind != "" {
+-		return "is a " + kind.label()
+-	}
+-	return "holds a " + string(typ)
+-}
+-
+ // Field storage kinds reported in FieldValue.Storage. They name where a
+ // field is stored, so a caller can tell which storage served it; one is
+ // never silently substituted for another.
+@@ -208,12 +131,6 @@ type FieldSpec struct {
+ 	// set a field. To get a field, an empty Type uses the type the tracker
+ 	// defines for a visible field, or the type a hidden value was stored as.
+ 	Type FieldType
+-	// Kind, when not empty, requires the visible field to be of that kind
+-	// (e.g. FieldKindSelect, a single select, which needs Type
+-	// FieldString). On Jira it also picks among custom fields sharing a
+-	// name. A field named by ID must still be of the kind. Hidden fields
+-	// have no kind.
+-	Kind FieldKind
+ 	// Hidden selects fullsend-managed storage not shown in the tracker UI,
+ 	// rather than the tracker's visible fields. Hidden fields need no
+ 	// administrator definition.
+@@ -268,9 +185,8 @@ type FieldAssignment struct {
+ // tracker's value encoding) itself, inside the operation, so a caller
+ // needs no separate field listing. A field that must be defined by an
+ // administrator but is not yields an error satisfying IsFieldUndefined;
+-// a validation failure (including a field that is not of the
+-// FieldSpec.Kind required) yields one satisfying IsFieldInvalid. Either
+-// one fails the whole call and names the field.
++// a validation failure yields one satisfying IsFieldInvalid. Either one
++// fails the whole call and names the field.
+ //
+ // SetIssueFields changes only the named fields and is idempotent: a value
+ // equal to the current one is not written again. Every value is validated
+@@ -296,8 +212,8 @@ type Fielder interface {
+ }
+ 
+ // checkFieldSpecs validates the specs of one Fielder call: at least one,
+-// each with a valid name and kind, none repeated, and all hidden or all
+-// visible. It returns whether the fields are hidden.
++// each with a valid name, none repeated, and all hidden or all visible.
++// It returns whether the fields are hidden.
+ func checkFieldSpecs(specs []FieldSpec) (hidden bool, err error) {
+ 	if len(specs) == 0 {
+ 		return false, fmt.Errorf("at least one field is required: %w", ErrFieldInvalid)
+@@ -311,14 +227,6 @@ func checkFieldSpecs(specs []FieldSpec) (hidden bool, err error) {
+ 		if spec.Hidden != hidden {
+ 			return false, fmt.Errorf("fields of one call must be all hidden or all visible; field %q differs from field %q: %w", spec.Name, specs[0].Name, ErrFieldInvalid)
+ 		}
+-		if spec.Kind != "" {
+-			if spec.Hidden {
+-				return false, fmt.Errorf("field %q: a hidden field cannot require a field kind (%s): %w", spec.Name, spec.Kind, ErrFieldInvalid)
+-			}
+-			if err := checkFieldKind(spec.Type, spec.Kind); err != nil {
+-				return false, fmt.Errorf("field %q: %w", spec.Name, err)
+-			}
+-		}
+ 		if seen[spec.Name] {
+ 			return false, fmt.Errorf("field %q is named more than once: %w", spec.Name, ErrFieldInvalid)
+ 		}
+diff --git a/internal/tracker/github_field.go b/internal/tracker/github_field.go
+index 9028e19c6..0d05b98ce 100644
+--- a/internal/tracker/github_field.go
++++ b/internal/tracker/github_field.go
+@@ -241,8 +241,8 @@ type resolvedGitHubField struct {
+ }
+ 
+ // resolveGitHubFieldSpecs finds the field definition each spec names and
+-// checks that each can hold its spec.Type and is of its spec.Kind. Two
+-// specs naming the same field (e.g. by name and by node ID) are invalid.
++// checks that each can hold its spec.Type. Two specs naming the same field
++// (e.g. by name and by node ID) are invalid.
+ func (c *ForgeClient) resolveGitHubFieldSpecs(data *forge.GitHubIssueFields, specs []FieldSpec) ([]resolvedGitHubField, error) {
+ 	resolved := make([]resolvedGitHubField, len(specs))
+ 	byID := map[string]string{}
+@@ -259,9 +259,6 @@ func (c *ForgeClient) resolveGitHubFieldSpecs(data *forge.GitHubIssueFields, spe
+ 		if spec.Type != "" && spec.Type != typ {
+ 			return nil, fmt.Errorf("field %q (%s) holds a %s, not a %s: %w", spec.Name, def.ID, typ, spec.Type, ErrFieldInvalid)
+ 		}
+-		if spec.Kind == FieldKindSelect && def.DataType != forge.GitHubFieldSingleSelect {
+-			return nil, fmt.Errorf("field %q (%s) is not a %s (GitHub type %s): %w", spec.Name, def.ID, spec.Kind.label(), def.DataType, ErrFieldInvalid)
+-		}
+ 		if other, dup := byID[def.ID]; dup {
+ 			return nil, fmt.Errorf("fields %q and %q are the same GitHub field (%s): %w", other, spec.Name, def.ID, ErrFieldInvalid)
+ 		}
+diff --git a/internal/tracker/gitlab_field.go b/internal/tracker/gitlab_field.go
+index 3ccaf31c7..a075e5ad0 100644
+--- a/internal/tracker/gitlab_field.go
++++ b/internal/tracker/gitlab_field.go
+@@ -247,8 +247,8 @@ type resolvedGitLabField struct {
+ }
+ 
+ // resolveGitLabFieldSpecs finds the custom field of item each spec names
+-// and checks that each can hold its spec.Type and is of its spec.Kind. Two
+-// specs naming the same field (e.g. by name and by ID) are invalid. A work item without the
++// and checks that each can hold its spec.Type. Two specs naming the same
++// field (e.g. by name and by ID) are invalid. A work item without the
+ // custom fields widget has no custom fields on this GitLab instance or
+ // tier, which is reported as not supported.
+ func resolveGitLabFieldSpecs(item *forge.GitLabWorkItem, ref string, specs []FieldSpec) ([]resolvedGitLabField, error) {
+@@ -270,9 +270,6 @@ func resolveGitLabFieldSpecs(item *forge.GitLabWorkItem, ref string, specs []Fie
+ 		if spec.Type != "" && spec.Type != typ {
+ 			return nil, fmt.Errorf("field %q (%s) holds a %s, not a %s: %w", spec.Name, field.Field.ID, typ, spec.Type, ErrFieldInvalid)
+ 		}
+-		if spec.Kind == FieldKindSelect && field.Field.FieldType != forge.GitLabCustomFieldSingleSelect {
+-			return nil, fmt.Errorf("field %q (%s) is not a %s (GitLab type %s): %w", spec.Name, field.Field.ID, spec.Kind.label(), field.Field.FieldType, ErrFieldInvalid)
+-		}
+ 		if other, dup := byID[field.Field.ID]; dup {
+ 			return nil, fmt.Errorf("fields %q and %q are the same GitLab custom field (%s): %w", other, spec.Name, field.Field.ID, ErrFieldInvalid)
+ 		}
+diff --git a/internal/tracker/jira_field.go b/internal/tracker/jira_field.go
+index a2f3846a4..b848d0bca 100644
+--- a/internal/tracker/jira_field.go
++++ b/internal/tracker/jira_field.go
+@@ -249,10 +249,9 @@ func resolvedFieldIDs(resolved []resolvedJiraField) []string {
+ }
+ 
+ // resolveJiraFieldSpecs finds the site field each spec names, with one
+-// field listing, and checks that each can hold its spec.Type and is of
+-// its spec.Kind. The spec.Type and spec.Kind also pick among custom fields
+-// sharing a name. Two specs naming the same field (e.g. by name and by
+-// ID) are invalid.
++// field listing, and checks that each can hold its spec.Type. The
++// spec.Type also picks among custom fields sharing a name. Two specs
++// naming the same field (e.g. by name and by ID) are invalid.
+ func resolveJiraFieldSpecs(ctx context.Context, fc jiraFieldClient, specs []FieldSpec) ([]resolvedJiraField, error) {
+ 	fields, err := fc.ListFields(ctx)
+ 	if err != nil {
+@@ -261,7 +260,7 @@ func resolveJiraFieldSpecs(ctx context.Context, fc jiraFieldClient, specs []Fiel
+ 	resolved := make([]resolvedJiraField, len(specs))
+ 	byID := map[string]string{}
+ 	for i, spec := range specs {
+-		field, err := resolveJiraField(fields, spec.Name, spec.Type, spec.Kind)
++		field, err := resolveJiraField(fields, spec.Name, spec.Type)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -273,10 +272,6 @@ func resolveJiraFieldSpecs(ctx context.Context, fc jiraFieldClient, specs []Fiel
+ 		if spec.Type != "" && spec.Type != typ {
+ 			return nil, fmt.Errorf("field %q (%s) holds a %s, not a %s: %w", spec.Name, field.ID, typ, spec.Type, ErrFieldInvalid)
+ 		}
+-		if !jiraFieldIsKind(field.Schema, spec.Kind) {
+-			return nil, fmt.Errorf("field %q (%s) is not a %s (Jira type %q): %w",
+-				spec.Name, field.ID, spec.Kind.label(), jiraSchemaLabel(field.Schema), ErrFieldInvalid)
+-		}
+ 		if other, dup := byID[field.ID]; dup {
+ 			return nil, fmt.Errorf("fields %q and %q are the same Jira field (%s): %w", other, spec.Name, field.ID, ErrFieldInvalid)
+ 		}
+@@ -290,12 +285,11 @@ func resolveJiraFieldSpecs(ctx context.Context, fc jiraFieldClient, specs []Fiel
+ // whose display name is name. Exact name matches win over matches that
+ // differ only in case. Among name matches a single native field wins over
+ // custom fields; otherwise exactly one custom field must match. When
+-// several custom fields match and typ or kind is not empty, the one custom
+-// field that can be read and written as typ and is of kind wins. No match
+-// satisfies ErrFieldUndefined; several matches, or none that can hold typ
+-// and kind, satisfy ErrFieldInvalid. A field named by ID is returned
+-// whatever its type and kind.
+-func resolveJiraField(fields []jira.Field, name string, typ FieldType, kind FieldKind) (jira.Field, error) {
++// several custom fields match and typ is not empty, the one custom field
++// that can be read and written as typ wins. No match satisfies
++// ErrFieldUndefined; several matches, or none that can hold typ, satisfy
++// ErrFieldInvalid. A field named by ID is returned whatever its type.
++func resolveJiraField(fields []jira.Field, name string, typ FieldType) (jira.Field, error) {
+ 	for _, f := range fields {
+ 		if f.ID == name {
+ 			return f, nil
+@@ -332,13 +326,12 @@ func resolveJiraField(fields []jira.Field, name string, typ FieldType, kind Fiel
+ 	if len(candidates) == 1 {
+ 		return candidates[0], nil
+ 	}
+-	if len(native) == 0 && (typ != "" || kind != "") {
++	if len(native) == 0 && typ != "" {
+ 		// Several custom fields share the name: keep those that can be
+-		// read and written as the explicit type and are of the explicit
+-		// kind.
++		// read and written as the explicit type.
+ 		var typed []jira.Field
+ 		for _, f := range candidates {
+-			if t, ok := jiraFieldType(f.Schema); ok && (typ == "" || t == typ) && jiraFieldIsKind(f.Schema, kind) {
++			if t, ok := jiraFieldType(f.Schema); ok && t == typ {
+ 				typed = append(typed, f)
+ 			}
+ 		}
+@@ -350,8 +343,8 @@ func resolveJiraField(fields []jira.Field, name string, typ FieldType, kind Fiel
+ 			for i, f := range candidates {
+ 				ids[i] = f.ID
+ 			}
+-			return jira.Field{}, fmt.Errorf("no Jira field named %q %s (matches %s): %w",
+-				name, fieldConstraintLabel(typ, kind), strings.Join(ids, ", "), ErrFieldInvalid)
++			return jira.Field{}, fmt.Errorf("no Jira field named %q holds a %s (matches %s): %w",
++				name, typ, strings.Join(ids, ", "), ErrFieldInvalid)
+ 		}
+ 		candidates = typed
+ 	}
+@@ -385,19 +378,6 @@ func jiraFieldType(s jira.FieldSchema) (FieldType, bool) {
+ 	return "", false
+ }
+ 
+-// jiraFieldIsKind reports whether a Jira field with schema s is of kind
+-// (any field is of the empty kind). A Jira single select has schema type
+-// "option".
+-func jiraFieldIsKind(s jira.FieldSchema, kind FieldKind) bool {
+-	switch kind {
+-	case "":
+-		return true
+-	case FieldKindSelect:
+-		return s.Type == "option"
+-	}
+-	return false
+-}
+-
+ func jiraSchemaLabel(s jira.FieldSchema) string {
+ 	if s.Type == "" {
+ 		return "unknown"

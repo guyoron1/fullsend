@@ -1,0 +1,89 @@
+diff --git a/.github/workflows/reusable-dispatch.yml b/.github/workflows/reusable-dispatch.yml
+index 0e3d5e984..764da7663 100644
+--- a/.github/workflows/reusable-dispatch.yml
++++ b/.github/workflows/reusable-dispatch.yml
+@@ -1899,7 +1899,7 @@ jobs:
+           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
+           if [[ ! -f "${script}" ]]; then
+             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
+-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
++            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
+               printf '%s' "${encoded}" | base64 --decode > "${script}"
+               chmod +x "${script}"
+             else
+@@ -2075,7 +2075,7 @@ jobs:
+           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
+           if [[ ! -f "${script}" ]]; then
+             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
+-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
++            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
+               printf '%s' "${encoded}" | base64 --decode > "${script}"
+               chmod +x "${script}"
+             else
+@@ -2387,7 +2387,7 @@ jobs:
+           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
+           if [[ ! -f "${script}" ]]; then
+             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
+-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
++            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
+               printf '%s' "${encoded}" | base64 --decode > "${script}"
+               chmod +x "${script}"
+             else
+@@ -2696,7 +2696,7 @@ jobs:
+           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
+           if [[ ! -f "${script}" ]]; then
+             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
+-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
++            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
+               printf '%s' "${encoded}" | base64 --decode > "${script}"
+               chmod +x "${script}"
+             else
+@@ -2881,7 +2881,7 @@ jobs:
+           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
+           if [[ ! -f "${script}" ]]; then
+             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
+-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
++            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
+               printf '%s' "${encoded}" | base64 --decode > "${script}"
+               chmod +x "${script}"
+             else
+@@ -3013,7 +3013,7 @@ jobs:
+           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
+           if [[ ! -f "${script}" ]]; then
+             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
+-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
++            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
+               printf '%s' "${encoded}" | base64 --decode > "${script}"
+               chmod +x "${script}"
+             else
+@@ -3230,7 +3230,7 @@ jobs:
+           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
+           if [[ ! -f "${script}" ]]; then
+             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
+-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
++            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
+               printf '%s' "${encoded}" | base64 --decode > "${script}"
+               chmod +x "${script}"
+             else
+@@ -3530,7 +3530,7 @@ jobs:
+           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
+           if [[ ! -f "${script}" ]]; then
+             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
+-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
++            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
+               printf '%s' "${encoded}" | base64 --decode > "${script}"
+               chmod +x "${script}"
+             else
+diff --git a/.github/workflows/reusable-prioritize.yml b/.github/workflows/reusable-prioritize.yml
+index e5f4a4aca..4b008bf80 100644
+--- a/.github/workflows/reusable-prioritize.yml
++++ b/.github/workflows/reusable-prioritize.yml
+@@ -241,7 +241,7 @@ jobs:
+           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
+           if [[ ! -f "${script}" ]]; then
+             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
+-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
++            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
+               printf '%s' "${encoded}" | base64 --decode > "${script}"
+               chmod +x "${script}"
+             else

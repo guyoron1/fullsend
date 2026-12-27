@@ -1,0 +1,26 @@
+diff --git a/.github/workflows/reusable-dispatch.yml b/.github/workflows/reusable-dispatch.yml
+index 0e3d5e984..b47ec8c17 100644
+--- a/.github/workflows/reusable-dispatch.yml
++++ b/.github/workflows/reusable-dispatch.yml
+@@ -3344,21 +3344,6 @@ jobs:
+           # default branch on pull_request (#9221).
+           ref: ${{ github.event_name == 'pull_request' && matrix.source_repo == github.repository && format('refs/heads/{0}', github.event.repository.default_branch) || '' }}
+ 
+-      - name: Resolve bot identity
+-        env:
+-          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+-        run: |
+-          set -euo pipefail
+-          read -r BOT_LOGIN BOT_USER_ID < <(
+-            gh api graphql -f query='{ viewer { login databaseId } }' \
+-              | jq -r '.data.viewer | "\(.login) \(.databaseId)"'
+-          )
+-          GIT_BOT_EMAIL="${BOT_USER_ID}+${BOT_LOGIN}@users.noreply.github.com"
+-          echo "Resolved bot identity: ${BOT_LOGIN} (${BOT_USER_ID})"
+-          echo "GIT_BOT_EMAIL=${GIT_BOT_EMAIL}" >> "${GITHUB_ENV}"
+-          git config --global user.email "${GIT_BOT_EMAIL}"
+-          git config --global user.name "${BOT_LOGIN}"
+-
+       - name: Setup agent environment
+         shell: bash
+         env:

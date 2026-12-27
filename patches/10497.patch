@@ -1,0 +1,1725 @@
+diff --git a/internal/artifacts/prepare.go b/internal/artifacts/prepare.go
+index 4fd904f91..d2fd6522c 100644
+--- a/internal/artifacts/prepare.go
++++ b/internal/artifacts/prepare.go
+@@ -5,10 +5,7 @@
+ // read the full run. Prepare then copies what the resolved level allows
+ // into a separate directory, and only that directory is uploaded:
+ //
+-//   - all: everything in output/ except, at any depth, the working files
+-//     the runner uses while downloading from the sandbox: names matching
+-//     .fullsend-download-*, .*.fullsend-staging or .*.redact-*
+-//     (runtime.IsDownloadLeftover).
++//   - all: everything in output/.
+ //   - metadata: only metrics.json, eval-measurements.jsonl and
+ //     run-telemetry.jsonl from the top of each host run directory, with
+ //     content-capture attributes and events and the pre-script skip
+@@ -28,7 +25,6 @@ import (
+ 
+ 	"github.com/fullsend-ai/fullsend/internal/config"
+ 	"github.com/fullsend-ai/fullsend/internal/evalmeasure"
+-	agentruntime "github.com/fullsend-ai/fullsend/internal/runtime"
+ 	"github.com/fullsend-ai/fullsend/internal/telemetry"
+ )
+ 
+@@ -149,11 +145,7 @@ func within(parent, child string) bool {
+ 
+ // prepareAll copies the whole output tree. Symlinks are recreated as
+ // symlinks with the same target, so the upload sees what it saw when it
+-// uploaded output/ directly. The working files a transcript or debug-log
+-// download uses before its file is final (runtime.IsDownloadLeftover) are
+-// skipped at any depth: a run that stopped mid-download, or a working
+-// directory the runner could not remove, leaves them in place, and this copy
+-// is what both forges upload.
++// uploaded output/ directly.
+ func prepareAll(outputDir, artifactDir string) error {
+ 	if _, err := os.Lstat(outputDir); errors.Is(err, fs.ErrNotExist) {
+ 		return nil
+@@ -169,12 +161,6 @@ func prepareAll(outputDir, artifactDir string) error {
+ 		if rel == "." {
+ 			return nil
+ 		}
+-		if agentruntime.IsDownloadLeftover(d.Name()) {
+-			if d.IsDir() {
+-				return filepath.SkipDir
+-			}
+-			return nil
+-		}
+ 		dst := filepath.Join(artifactDir, rel)
+ 		switch {
+ 		case d.Type()&fs.ModeSymlink != 0:
+diff --git a/internal/cli/prepareartifacts.go b/internal/cli/prepareartifacts.go
+index 3226bab65..dc6b5ecb4 100644
+--- a/internal/cli/prepareartifacts.go
++++ b/internal/cli/prepareartifacts.go
+@@ -33,9 +33,7 @@ artifacts.by_source, ADR 0161) for the run's source, then copy what that
+ level allows from --output-dir into --artifact-dir. CI uploads only the
+ artifact directory; --output-dir is never modified.
+ 
+-  all       everything in --output-dir (the default), except temporary
+-            download files (names matching .fullsend-download-*,
+-            .*.fullsend-staging or .*.redact-*, at any depth)
++  all       everything in --output-dir (the default)
+   metadata  only metrics.json, eval-measurements.jsonl and
+             run-telemetry.jsonl (with content capture stripped) from
+             each run directory
+diff --git a/internal/cli/run.go b/internal/cli/run.go
+index 13e2898b4..21d9142a2 100644
+--- a/internal/cli/run.go
++++ b/internal/cli/run.go
+@@ -3556,16 +3556,7 @@ bootstrapSandbox:
+ 			printExtractedOutputFiles(printer, extracted, time.Since(extractStart), progressVerbosity)
+ 		}
+ 
+-		// 9c. Extract transcripts for this iteration. Each extraction below
+-		// is bracketed by a sweep of the download working files (temporary
+-		// directories, staging and rewrite files) that an earlier extraction
+-		// in this process could not remove. A killed process never reaches
+-		// the sweep; the artifact copy both forges upload (prepare-artifacts)
+-		// leaves those names out, so its leftovers are not uploaded either.
+-		sweepDownloadLeftovers := func() {
+-			sweepDownloadLeftoversIn(printer, progressVerbosity, iterDir, iterTranscriptDir)
+-		}
+-		sweepDownloadLeftovers()
++		// 9c. Extract transcripts for this iteration.
+ 		transcriptStart := time.Now()
+ 		printer.StepStart("Extracting transcripts")
+ 		if err := tx.ExtractTranscripts(sandboxName, agentName, iterTranscriptDir, progressVerbosity); err != nil {
+@@ -3573,7 +3564,6 @@ bootstrapSandbox:
+ 		} else {
+ 			printer.StepDone(fmt.Sprintf("Transcripts extracted (%.1fs)", time.Since(transcriptStart).Seconds()))
+ 		}
+-		sweepDownloadLeftovers()
+ 
+ 		// Extract debug log if --debug was enabled.
+ 		if debug != "" {
+@@ -3584,7 +3574,6 @@ bootstrapSandbox:
+ 			} else {
+ 				printer.StepInfo("Extracted " + debugLogName)
+ 			}
+-			sweepDownloadLeftovers()
+ 		}
+ 
+ 		// 9d. Extract target repo back to host. SafeDownload sanitizes the
+@@ -5846,16 +5835,6 @@ func failureLine(label string, err error, progressVerbosity string) string {
+ 	return label + ": " + err.Error()
+ }
+ 
+-// sweepDownloadLeftoversIn removes download working files from dirs
+-// (agentruntime.SweepDownloadLeftovers) and warns on a failure. The error
+-// names paths from the sandbox's file tree: the sweep escapes them for a log
+-// line, and at quiet (ADR 0163) failureLine prints the fixed label only.
+-func sweepDownloadLeftoversIn(printer *ui.Printer, progressVerbosity string, dirs ...string) {
+-	if err := agentruntime.SweepDownloadLeftovers(dirs...); err != nil {
+-		printer.StepWarn(failureLine("Failed to remove leftover download files", err, progressVerbosity))
+-	}
+-}
+-
+ // auditChainFailure returns the failure line and the run error for a broken
+ // security audit log. The broken-chain message quotes hash fields read from
+ // a file the agent can write, so at quiet (ADR 0163) the line leaves it out.
+@@ -9913,7 +9892,7 @@ func providerMigrationHint(pd harness.ProviderDef, providerOverrides, profileOve
+ // (%q escapes newlines and control characters) or a legacy "##[" workflow
+ // command, which the runner matches anywhere in a line.
+ func quotePathForLog(path string) string {
+-	return agentruntime.QuoteForLog(path)
++	return strings.ReplaceAll(fmt.Sprintf("%q", path), "##[", `#\#[`)
+ }
+ 
+ // builtinProviderNames are the provider names fullsend ships an embedded
+diff --git a/internal/runtime/claude.go b/internal/runtime/claude.go
+index 9d2e68446..566a8b6f3 100644
+--- a/internal/runtime/claude.go
++++ b/internal/runtime/claude.go
+@@ -69,19 +69,6 @@ const claudeSettingsEnvUnset = "unset CLAUDE_CODE_SAFE_MODE CLAUDE_CODE_SIMPLE C
+ // settings file's env block cannot hand one to the shells Claude Code starts.
+ var claudeShellStartupEnv = []string{"BASH_ENV", "ENV"}
+ 
+-// claudeDebugPrintEnv are the debug switches envDataDropNames refuses from
+-// .env because they print credentials to stderr, which reaches the job log.
+-// Claude Code applies a settings file's env block to its own process, so the
+-// settings document sets each to "" as well.
+-var claudeDebugPrintEnv = []string{"GOOGLE_SDK_NODE_LOGGING", "NODE_DEBUG", "BUN_CONFIG_VERBOSE_FETCH"}
+-
+-// claudeEmptyPinnedEnv returns claudeShellStartupEnv and claudeDebugPrintEnv:
+-// the names every --settings document sets to "" (claudeNonessentialSettings,
+-// claudeRunnerSettings, claudeGatewaySettings).
+-func claudeEmptyPinnedEnv() []string {
+-	return append(append([]string{}, claudeShellStartupEnv...), claudeDebugPrintEnv...)
+-}
+-
+ // ClaudeRuntime implements Runtime using the Claude Code CLI.
+ type ClaudeRuntime struct{}
+ 
+@@ -537,12 +524,7 @@ func (r ClaudeRuntime) runAttempt(ctx context.Context, params RunParams, mayFall
+ 	defer func() { res.model, res.held, res.answered = params.Model, gate.held, gate.answered }()
+ 
+ 	cmd := buildRunCommand(params)
+-	// Claude Code's stderr goes to the job log, or at quiet to the stderr
+-	// file; mask credentials on the way (stderr_redact.go). Flushed when the
+-	// attempt ends, before the next attempt writes to the same sink.
+-	stderrW := newStderrRedactingWriter(agentStderr)
+-	defer func() { _ = stderrW.Flush() }()
+-	stdout, execCmd, cancel, err := sandbox.ExecStreamReader(ctx, params.SandboxName, cmd, params.Timeout, stderrW)
++	stdout, execCmd, cancel, err := sandbox.ExecStreamReader(ctx, params.SandboxName, cmd, params.Timeout, agentStderr)
+ 	if err != nil {
+ 		return claudeAttemptResult{exitCode: -1, execErr: err}
+ 	}
+@@ -581,7 +563,6 @@ func (r ClaudeRuntime) runAttempt(ctx context.Context, params RunParams, mayFall
+ 	}
+ 
+ 	waitErr := execCmd.Wait()
+-	_ = stderrW.Flush()
+ 	exitCode := -1
+ 	if execCmd.ProcessState != nil {
+ 		exitCode = execCmd.ProcessState.ExitCode()
+@@ -617,7 +598,7 @@ func (r ClaudeRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, pr
+ 
+ 	configDir := r.ConfigDir()
+ 	stdout, _, _, err := sandbox.Exec(sandboxName,
+-		fmt.Sprintf("find %s -type f -name '*.jsonl' 2>/dev/null || true", configDir),
++		fmt.Sprintf("find %s -name '*.jsonl' 2>/dev/null || true", configDir),
+ 		10*time.Second,
+ 	)
+ 	if err != nil {
+@@ -647,9 +628,7 @@ func (r ClaudeRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, pr
+ 
+ 		localPath := filepath.Join(outputDir, localName)
+ 		os.Remove(localPath)
+-		// Through a temporary directory: a transcript path replaced with a
+-		// directory would otherwise unpack its contents into outputDir.
+-		if dlErr := downloadSingleRegularFile(sandbox.DownloadFile, sandboxName, remotePath, localPath, nil); dlErr != nil {
++		if dlErr := sandbox.DownloadFile(sandboxName, remotePath, localPath); dlErr != nil {
+ 			rep.skip("Failed to copy transcript: %v", dlErr)
+ 			continue
+ 		}
+@@ -659,13 +638,12 @@ func (r ClaudeRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, pr
+ 	return nil
+ }
+ 
+-// ExtractDebugLog downloads Claude Code's --debug-file log, redacted
+-// (downloadRedactedDebugLog).
+ func (r ClaudeRuntime) ExtractDebugLog(sandboxName, localPath, debug string) error {
+ 	if debug == "" {
+ 		return nil
+ 	}
+-	return downloadRedactedDebugLog(sandboxName, r.WorkspaceDir()+"/"+claudeDebugLog, localPath)
++	remotePath := r.WorkspaceDir() + "/" + claudeDebugLog
++	return sandbox.DownloadFile(sandboxName, remotePath, localPath)
+ }
+ 
+ func (ClaudeRuntime) ParseTranscriptErrors(transcriptDir string) []TranscriptError {
+@@ -849,23 +827,10 @@ func claudeModelID(name string, aliases map[string]string) string {
+ 
+ // claudeNonessentialTrafficEnv turns off Claude Code's nonessential traffic
+ // to Anthropic; every run sets it (claudeRunnerSettings, buildRunCommand).
+-const claudeNonessentialTrafficEnv = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
+-
+-// claudeNonessentialSettings is the --settings document of a run without the
+-// hooks document: it sets claudeNonessentialTrafficEnv to "1", and
+-// claudeShellStartupEnv and claudeDebugPrintEnv to "", above the repository's
+-// settings files, whose env block would otherwise set them inside Claude Code.
+-var claudeNonessentialSettings = func() string {
+-	env := map[string]string{claudeNonessentialTrafficEnv: "1"}
+-	for _, key := range claudeEmptyPinnedEnv() {
+-		env[key] = ""
+-	}
+-	data, err := json.Marshal(map[string]any{"env": env})
+-	if err != nil {
+-		panic(err)
+-	}
+-	return string(data)
+-}()
++const (
++	claudeNonessentialTrafficEnv = "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"
++	claudeNonessentialSettings   = `{"env":{"` + claudeNonessentialTrafficEnv + `":"1"}}`
++)
+ 
+ // claudeHeadlessDeniedTools are the session-scheduling tools every run denies
+ // with --disallowedTools (#9231). They only make sense in an interactive
+@@ -950,9 +915,9 @@ func buildRunCommandWithDigests(params RunParams, hookDigests claudeHookDigests)
+ 	} else if params.HooksSettingsPath != "" {
+ 		parts = append(parts, fmt.Sprintf("--settings '%s'", strings.ReplaceAll(params.HooksSettingsPath, "'", "'\\''")))
+ 	} else {
+-		// No hooks document: --settings still pins the variables above the
++		// No hooks document: --settings still pins the variable above the
+ 		// repository's settings files, which would otherwise win over the
+-		// exported value (claudeNonessentialSettings).
++		// exported value.
+ 		parts = append(parts, "--settings "+shellQuote(claudeNonessentialSettings))
+ 	}
+ 	// The option takes a variadic list, so it is followed by another flag,
+@@ -1125,10 +1090,10 @@ func installClaudeHooks(sandboxName string, hooks security.SandboxHookConfig, ex
+ //     after that export. On a gateway run the names are added to the
+ //     route's env block rather than replacing it.
+ //   - env also sets each claudeLoaderEnvUnset and claudeSettingsEnvUnset
+-//     name, claudeShellStartupEnv and claudeDebugPrintEnv, to "": the launch
+-//     unsets or refuses them after .env, and a settings file's env block
+-//     would otherwise set them again inside Claude Code, for its own process
+-//     and the hook commands it starts.
++//     name, and claudeShellStartupEnv, to "": the launch unsets or refuses
++//     them after .env, and a settings file's
++//     env block would otherwise set them again inside Claude Code, for the
++//     hook commands it starts.
+ //   - env sets claudeNonessentialTrafficEnv to "1": Claude Code treats a
+ //     harness's own ANTHROPIC_BASE_URL as the Claude API, where metrics,
+ //     /feedback and surveys default on.
+@@ -1157,7 +1122,7 @@ func claudeRunnerSettings(securityEnv []hookEnvPair, extra map[string]any) map[s
+ 			env[key] = ""
+ 		}
+ 	}
+-	for _, key := range claudeEmptyPinnedEnv() {
++	for _, key := range claudeShellStartupEnv {
+ 		env[key] = ""
+ 	}
+ 	env[claudeNonessentialTrafficEnv] = "1"
+diff --git a/internal/runtime/claude_gateway.go b/internal/runtime/claude_gateway.go
+index 469cad743..b3dcb45ea 100644
+--- a/internal/runtime/claude_gateway.go
++++ b/internal/runtime/claude_gateway.go
+@@ -297,9 +297,7 @@ func (r ClaudeRuntime) claudeGatewayHelper() string {
+ //     and sets every other cleared variable to "", which Claude Code treats
+ //     as unset. A project env block would otherwise replace the launch
+ //     environment, for example with CLAUDE_CODE_USE_VERTEX=1 or another
+-//     ANTHROPIC_BASE_URL. env also sets claudeShellStartupEnv and
+-//     claudeDebugPrintEnv to "", as claudeRunnerSettings does: a run without
+-//     sandbox hooks passes this document alone (claudeGatewaySettingsArg).
++//     ANTHROPIC_BASE_URL.
+ //   - apiKeyHelper is the runner's helper on an oidc run. On an api-key run
+ //     it is "", which overrides a project helper (null would not), so no
+ //     agent-chosen value is added as x-api-key.
+@@ -317,9 +315,6 @@ func (r ClaudeRuntime) claudeGatewaySettings(sandboxName string) map[string]any
+ 	for _, name := range claudeGatewayEnvUnset {
+ 		env[name] = ""
+ 	}
+-	for _, name := range claudeEmptyPinnedEnv() {
+-		env[name] = ""
+-	}
+ 	env[claudeGatewayBaseURLEnv] = gw.baseURL
+ 	env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] = "1"
+ 	helper := ""
+diff --git a/internal/runtime/claude_integrity.go b/internal/runtime/claude_integrity.go
+index af5626121..a20e3a6f7 100644
+--- a/internal/runtime/claude_integrity.go
++++ b/internal/runtime/claude_integrity.go
+@@ -44,9 +44,9 @@ import (
+ // settings sources Claude Code reads beneath --settings, which wins only for
+ // the keys it sets. So the keys the runner owns are set in the hooks.json
+ // document this guard pins (claudeRunnerSettings): the hook settings, the
+-// variables the launch clears after .env, the debug switches that print
+-// credentials and the nonessential-traffic switch in env, and
+-// disableAllHooks. Any other key in those files still applies.
++// variables the launch clears after .env and the nonessential-traffic switch
++// in env, and disableAllHooks. Any
++// other key in those files still applies.
+ 
+ // claudeHooksMissingExit is the exit code the run command uses when hooks.json
+ // or the hook scripts are not what Bootstrap installed. It matches the codex
+diff --git a/internal/runtime/codex_redact.go b/internal/runtime/codex_redact.go
+index ab3546855..98113818b 100644
+--- a/internal/runtime/codex_redact.go
++++ b/internal/runtime/codex_redact.go
+@@ -4,13 +4,10 @@ import (
+ 	"bufio"
+ 	"bytes"
+ 	"encoding/json"
+-	"errors"
+ 	"fmt"
+ 	"io"
+ 	"os"
+ 	"path/filepath"
+-
+-	"github.com/fullsend-ai/fullsend/internal/sandbox"
+ )
+ 
+ // Artifact-side redaction for codex runs.
+@@ -142,7 +139,7 @@ func codexRedactValue(v any) any {
+ // same raw tool output the stream does. A file it cannot rewrite is dropped by
+ // the caller rather than shipped.
+ func codexRedactFile(path string) error {
+-	data, mode, err := codexReadRegular(path)
++	data, err := codexReadBounded(path)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -158,225 +155,41 @@ func codexRedactFile(path string) error {
+ 		out.WriteByte('\n')
+ 		rest = rest[i+1:]
+ 	}
+-	return codexReplaceFile(path, out.Bytes(), mode)
++	info, err := os.Stat(path)
++	mode := os.FileMode(0o644)
++	if err == nil {
++		mode = info.Mode().Perm()
++	}
++	return os.WriteFile(path, out.Bytes(), mode)
+ }
+ 
+ // codexRedactTextFile rewrites a plain-text artifact in place with the shared
+-// secret patterns and the debug-output ones applied (redactDebugOutput). Used
+-// on the debug log, which is not JSONL. The rewritten file is mode 0600,
+-// whatever mode the download had, as for any file that may hold credentials.
++// secret patterns applied. Used on the debug log, which is not JSONL.
+ func codexRedactTextFile(path string) error {
+-	data, _, err := codexReadRegular(path)
++	data, err := codexReadBounded(path)
+ 	if err != nil {
+ 		return err
+ 	}
+-	return codexReplaceFile(path, []byte(redactDebugOutput(string(data))), 0o600)
+-}
+-
+-// downloadRedactedDebugLog downloads a runtime's debug log to localPath and
+-// redacts it (codexRedactTextFile) before it gets there. Every runtime's debug
+-// log can carry what its stderr does, credentials included, and it is uploaded
+-// as a run artifact. A log that cannot be redacted is not kept: better no
+-// debug log than an unredacted one, since the run does not depend on it.
+-func downloadRedactedDebugLog(sandboxName, remotePath, localPath string) error {
+-	return downloadRedactedDebugLogWith(sandbox.DownloadFile, sandboxName, remotePath, localPath)
+-}
+-
+-// downloadRedactedDebugLogWith is downloadRedactedDebugLog with the download
+-// step passed in, so a test can stand in for the sandbox.
+-func downloadRedactedDebugLogWith(download downloadFunc, sandboxName, remotePath, localPath string) error {
+-	return downloadSingleRegularFile(download, sandboxName, remotePath, localPath, func(path string) error {
+-		if err := codexRedactTextFile(path); err != nil {
+-			return fmt.Errorf("redacting %s: %w", filepath.Base(remotePath), err)
+-		}
+-		return nil
+-	})
+-}
+-
+-// downloadFunc has sandbox.DownloadFile's shape: the directory of localPath is
+-// the destination the sandbox CLI extracts into, and the file named after the
+-// remote basename there is renamed to localPath.
+-type downloadFunc func(sandboxName, remotePath, localPath string) error
+-
+-// downloadSingleRegularFile downloads remotePath into a fresh temporary
+-// directory next to localPath and moves it to localPath only if it arrived as
+-// one regular file named after the remote basename, with nothing else beside
+-// it. prepare, when set, runs on the file inside the temporary directory
+-// before the move (the redaction step). The temporary directory is always
+-// removed, so on any failure nothing new is left next to localPath.
+-//
+-// The sandbox CLI resolves a remote symlink and, when the remote path is a
+-// directory, unpacks that directory's contents straight into the destination
+-// rather than into a subdirectory. Downloading into a temporary directory
+-// keeps such contents away from localPath and its neighbours: they are
+-// detected there and discarded with the directory.
+-func downloadSingleRegularFile(download downloadFunc, sandboxName, remotePath, localPath string,
+-	prepare func(path string) error,
+-) (err error) {
+-	base := filepath.Base(remotePath)
+-	if base == "." || base == ".." || base == string(filepath.Separator) {
+-		return fmt.Errorf("remote path %q does not name a file", remotePath)
+-	}
+-	tmp, err := os.MkdirTemp(filepath.Dir(localPath), ".fullsend-download-*")
+-	if err != nil {
+-		return fmt.Errorf("creating a download directory: %w", err)
+-	}
+-	defer func() { err = errors.Join(err, removeDownloadLeftover(tmp)) }()
+-
+-	got := filepath.Join(tmp, base)
+-	if err := download(sandboxName, remotePath, got); err != nil {
+-		return fmt.Errorf("downloading %s: %w", sanitizeOutput(remotePath), err)
+-	}
+-	entries, err := os.ReadDir(tmp)
+-	if err != nil {
+-		return err
+-	}
+-	if len(entries) != 1 || entries[0].Name() != base {
+-		return fmt.Errorf("%s did not arrive as a single file (%d entries)", sanitizeOutput(base), len(entries))
+-	}
+-	info, err := os.Lstat(got)
+-	if err != nil {
+-		return err
+-	}
+-	if !info.Mode().IsRegular() {
+-		return fmt.Errorf("%s is not a regular file (mode %s)", sanitizeOutput(base), info.Mode().Type())
+-	}
+-	if prepare != nil {
+-		if err := prepare(got); err != nil {
+-			return err
+-		}
+-	}
+-	return os.Rename(got, localPath)
+-}
+-
+-// downloadLeftoverPatterns name the working files the downloads above create
+-// next to an artifact before it is final: the temporary download directory,
+-// codex's rollout staging file and codexReplaceFile's rewrite. Each holds
+-// bytes that have not been redacted (or not yet checked).
+-var downloadLeftoverPatterns = []string{".fullsend-download-*", ".*.fullsend-staging", ".*.redact-*"}
+-
+-// SweepDownloadLeftovers removes, from each of dirs, the working files a
+-// download left behind (downloadLeftoverPatterns), without descending into
+-// anything else. The runner calls this before and after each extraction to
+-// remove working files an earlier extraction in the same process could not.
+-// A killed process never reaches it; the artifact copy both forges upload
+-// (artifacts.Prepare) leaves out any name IsDownloadLeftover matches, so
+-// what such a run leaves is not uploaded either. A directory that does not
+-// exist is skipped. A leftover that is a symlink is removed itself, never
+-// followed. A failure names the path escaped for a log line.
+-func SweepDownloadLeftovers(dirs ...string) error {
+-	var errs []error
+-	for _, dir := range dirs {
+-		entries, err := os.ReadDir(dir)
+-		if err != nil {
+-			if !errors.Is(err, os.ErrNotExist) {
+-				errs = append(errs, err)
+-			}
+-			continue
+-		}
+-		for _, e := range entries {
+-			if !isDownloadLeftover(e.Name()) {
+-				continue
+-			}
+-			if err := removeDownloadLeftover(filepath.Join(dir, e.Name())); err != nil {
+-				errs = append(errs, err)
+-			}
+-		}
+-	}
+-	return errors.Join(errs...)
+-}
+-
+-// removeDownloadLeftover removes a download working file or directory with
+-// sandbox.RemoveTree, so a subdirectory that arrived without write permission
+-// does not keep the tree in place. A failure's text names a path from the
+-// sandbox's file tree, so it is returned escaped for a log line
+-// (logSafeError).
+-func removeDownloadLeftover(path string) error {
+-	if err := sandbox.RemoveTree(path); err != nil {
+-		return logSafeError{err}
+-	}
+-	return nil
+-}
+-
+-// IsDownloadLeftover reports whether name is one of the working file names
+-// the downloads use (downloadLeftoverPatterns).
+-func IsDownloadLeftover(name string) bool {
+-	return isDownloadLeftover(name)
+-}
+-
+-func isDownloadLeftover(name string) bool {
+-	for _, pattern := range downloadLeftoverPatterns {
+-		if ok, _ := filepath.Match(pattern, name); ok {
+-			return true
+-		}
++	info, statErr := os.Stat(path)
++	mode := os.FileMode(0o644)
++	if statErr == nil {
++		mode = info.Mode().Perm()
+ 	}
+-	return false
++	return os.WriteFile(path, []byte(redactSummary(string(data))), mode)
+ }
+ 
+-// codexReadRegular reads a file the sandbox produced and returns it with its
+-// permission bits. It refuses anything that is not a regular file — a symlink
+-// (which could point at a host file on the runner), a directory, a device —
+-// and one larger than codexMaxArtifactBytes rather than reading it into the
+-// runner in full. The opened file is checked to be the one Lstat saw, so a
+-// path swapped for a symlink in between is refused too.
+-func codexReadRegular(path string) ([]byte, os.FileMode, error) {
+-	info, err := os.Lstat(path)
++// codexReadBounded reads a file the sandbox produced, refusing one larger than
++// codexMaxArtifactBytes rather than reading it into the runner in full.
++func codexReadBounded(path string) ([]byte, error) {
++	info, err := os.Stat(path)
+ 	if err != nil {
+-		return nil, 0, err
+-	}
+-	if !info.Mode().IsRegular() {
+-		return nil, 0, fmt.Errorf("%s is not a regular file (mode %s)", filepath.Base(path), info.Mode().Type())
++		return nil, err
+ 	}
+ 	if info.Size() > codexMaxArtifactBytes {
+-		return nil, 0, fmt.Errorf("%s is %d bytes, past the %d-byte artifact limit",
++		return nil, fmt.Errorf("%s is %d bytes, past the %d-byte artifact limit",
+ 			filepath.Base(path), info.Size(), codexMaxArtifactBytes)
+ 	}
+-	f, err := os.Open(path)
+-	if err != nil {
+-		return nil, 0, err
+-	}
+-	defer f.Close()
+-	opened, err := f.Stat()
+-	if err != nil {
+-		return nil, 0, err
+-	}
+-	if !os.SameFile(info, opened) {
+-		return nil, 0, fmt.Errorf("%s changed while it was being opened", filepath.Base(path))
+-	}
+-	data, err := io.ReadAll(io.LimitReader(f, codexMaxArtifactBytes+1))
+-	if err != nil {
+-		return nil, 0, err
+-	}
+-	if len(data) > codexMaxArtifactBytes {
+-		return nil, 0, fmt.Errorf("%s grew past the %d-byte artifact limit",
+-			filepath.Base(path), codexMaxArtifactBytes)
+-	}
+-	return data, info.Mode().Perm(), nil
+-}
+-
+-// codexReplaceFile writes data to a new file in path's directory and renames
+-// it over path. The rename replaces whatever entry sits at path — a symlink
+-// included — instead of writing through it, as os.WriteFile would.
+-func codexReplaceFile(path string, data []byte, mode os.FileMode) error {
+-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".redact-*")
+-	if err != nil {
+-		return err
+-	}
+-	tmpName := tmp.Name()
+-	_, err = tmp.Write(data)
+-	if err == nil {
+-		err = tmp.Chmod(mode)
+-	}
+-	if closeErr := tmp.Close(); err == nil {
+-		err = closeErr
+-	}
+-	if err == nil {
+-		err = os.Rename(tmpName, path)
+-	}
+-	if err != nil {
+-		os.Remove(tmpName)
+-	}
+-	return err
++	return os.ReadFile(path)
+ }
+ 
+ // codexRolloutEnvelopes are the top-level `type` values a codex rollout line
+diff --git a/internal/runtime/codex_run.go b/internal/runtime/codex_run.go
+index 081d9c569..9f15b8f3d 100644
+--- a/internal/runtime/codex_run.go
++++ b/internal/runtime/codex_run.go
+@@ -588,15 +588,9 @@ func (r CodexRuntime) Run(ctx context.Context, params RunParams, printer *ui.Pri
+ 
+ 	cmd := buildCodexRunCommand(params, model, effort, hooksEnabled, digests)
+ 
+-	// codex's stderr goes to the job log, or at quiet to the stderr file;
+-	// mask credentials on the way (stderr_redact.go). codexStderrDrops stays
+-	// outside so it counts its markers on the raw text. The flush is deferred
+-	// after endAgentStderr, so it runs first, before the file is closed.
+ 	agentStderr, endAgentStderr := openAgentStderr(params, printer)
+ 	defer endAgentStderr()
+-	stderrW := newStderrRedactingWriter(agentStderr)
+-	defer func() { _ = stderrW.Flush() }()
+-	stderr := &codexStderrDrops{w: stderrW}
++	stderr := &codexStderrDrops{w: agentStderr}
+ 	stdout, execCmd, cancel, err := sandbox.ExecStreamReader(ctx, params.SandboxName, cmd, params.Timeout, stderr)
+ 	if err != nil {
+ 		return -1, err
+@@ -657,7 +651,6 @@ func (r CodexRuntime) Run(ctx context.Context, params RunParams, printer *ui.Pri
+ 	}
+ 
+ 	waitErr := execCmd.Wait()
+-	_ = stderrW.Flush()
+ 	exitCode := -1
+ 	if execCmd.ProcessState != nil {
+ 		exitCode = execCmd.ProcessState.ExitCode()
+diff --git a/internal/runtime/codex_transcript.go b/internal/runtime/codex_transcript.go
+index 85ca8b06d..de1a5f5c9 100644
+--- a/internal/runtime/codex_transcript.go
++++ b/internal/runtime/codex_transcript.go
+@@ -87,9 +87,9 @@ func (r CodexRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, pro
+ 		}
+ 		localName := fmt.Sprintf("%s-%s", agentLabel, filepath.Base(remotePath))
+ 		// A name this extraction already saved is never truncated or removed
+-		// for a later rollout, whichever of the two was listed first. The bare
+-		// remote basename counts too, so a rollout named like a saved
+-		// transcript is never staged beside it.
++		// for a later rollout, whichever of the two was listed first. The
++		// download lands at outputDir/<basename> before the rename, so that
++		// name counts too.
+ 		if saved[localName] || saved[filepath.Base(remotePath)] {
+ 			rep.skip("Skipping %s: already saved", localName)
+ 			continue
+@@ -103,18 +103,13 @@ func (r CodexRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, pro
+ 		localPath := filepath.Join(outputDir, localName)
+ 		os.Remove(localPath)
+ 
+-		// Downloaded, validated and redacted at a dot-prefixed staging name,
+-		// then renamed into place: a crash between the download and the
+-		// rewrite would otherwise leave raw tool output sitting at the path
+-		// the artifact collector picks up. The runner's sweep
+-		// (SweepDownloadLeftovers) removes a staging file such a crash left.
+-		// The download itself goes through a temporary directory
+-		// (downloadSingleRegularFile), so a directory at the remote path
+-		// unpacks there, never into outputDir; a failed download leaves
+-		// nothing at stagePath.
+-		stagePath := filepath.Join(filepath.Dir(localPath), "."+filepath.Base(localPath)+".fullsend-staging")
++		// Downloaded, validated and redacted at a staging name, then renamed
++		// into place: a crash between the download and the rewrite would
++		// otherwise leave raw tool output sitting at the path the artifact
++		// collector picks up.
++		stagePath := localPath + ".fullsend-staging"
+ 		os.Remove(stagePath)
+-		if dlErr := downloadSingleRegularFile(sandbox.DownloadFile, sandboxName, remotePath, stagePath, nil); dlErr != nil {
++		if dlErr := sandbox.DownloadFile(sandboxName, remotePath, stagePath); dlErr != nil {
+ 			rep.skip("Failed to copy transcript: %v", dlErr)
+ 			os.Remove(stagePath)
+ 			continue
+@@ -190,7 +185,16 @@ func (r CodexRuntime) ExtractDebugLog(sandboxName, localPath, debug string) erro
+ 	if debug == "" {
+ 		return nil
+ 	}
+-	return downloadRedactedDebugLog(sandboxName, r.WorkspaceDir()+"/"+codexDebugLogFile, localPath)
++	if err := sandbox.DownloadFile(sandboxName, r.WorkspaceDir()+"/"+codexDebugLogFile, localPath); err != nil {
++		return err
++	}
++	if err := codexRedactTextFile(localPath); err != nil {
++		// Better no debug log than an unredacted one: it is a convenience
++		// artifact, and the run does not depend on it.
++		os.Remove(localPath)
++		return fmt.Errorf("redacting %s: %w", codexDebugLogFile, err)
++	}
++	return nil
+ }
+ 
+ // codexValidSessionPath reports whether a path `find` returned is safe to
+diff --git a/internal/runtime/env_data.go b/internal/runtime/env_data.go
+index b8c64a764..17ca6c854 100644
+--- a/internal/runtime/env_data.go
++++ b/internal/runtime/env_data.go
+@@ -96,16 +96,12 @@ const envDataUnprotectedMessage = "fullsend: the agent user owns /, so no PATH d
+ // * drops the whole prefix), the shell startup variables (an exported BASH_ENV runs a
+ // file in every non-interactive bash the CLI starts, ENV the same for an
+ // interactive sh), IFS (it would change how the rest of the launch splits
+-// words), the debug switches that print credentials (GOOGLE_SDK_NODE_LOGGING
+-// makes google-auth-library write auth responses, NODE_DEBUG makes Node and
+-// BUN_CONFIG_VERBOSE_FETCH makes Bun write request headers, to stderr, which
+-// reaches the job log), and the loader's own variables.
++// words), and the loader's own variables.
+ var envDataDropNames = []string{
+ 	"LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT",
+ 	"PYTHON*",
+ 	"BASH_ENV", "ENV",
+ 	"IFS",
+-	"GOOGLE_SDK_NODE_LOGGING", "NODE_DEBUG", "BUN_CONFIG_VERBOSE_FETCH",
+ 	envDataPythonVar, envDataExportsVar, envDataTrustedPathVar, envDataReadlinkVar, envDataUnprotectedVar,
+ }
+ 
+diff --git a/internal/runtime/opencode_progress.go b/internal/runtime/opencode_progress.go
+index cdaf3fe30..4e00b377f 100644
+--- a/internal/runtime/opencode_progress.go
++++ b/internal/runtime/opencode_progress.go
+@@ -18,19 +18,6 @@ func redactSummary(s string) string {
+ 	return s
+ }
+ 
+-// redactDebugOutput is redactSummary with the debug-output patterns added
+-// (security.NewDebugOutputRedactor). Use it on a CLI's stderr and debug log
+-// only, never on agent-written text.
+-func redactDebugOutput(s string) string {
+-	if s == "" {
+-		return ""
+-	}
+-	if result := debugOutputRedactor.Scan(s); result.Sanitized != "" {
+-		return result.Sanitized
+-	}
+-	return s
+-}
+-
+ // OpenCode ndjson event types and field paths verified against anomalyco/opencode
+ // packages/opencode/src/cli/cmd/run.ts (pre-GA dev branch, 2026-08).
+ // Re-verify after OpenCode releases stabilize the wire format.
+diff --git a/internal/runtime/opencode_run.go b/internal/runtime/opencode_run.go
+index 2e1dbb4b7..3c18960db 100644
+--- a/internal/runtime/opencode_run.go
++++ b/internal/runtime/opencode_run.go
+@@ -230,9 +230,7 @@ func buildOpenCodeRunCommand(params RunParams, agentName string, trustedEnv open
+ 	prelude = append(prelude,
+ 		// .env is read as data, never sourced (envDataLoad, #8574): no line
+ 		// of it or of an .env.d file runs as shell, and untrusted launch
+-		// controls (including GOOGLE_SDK_NODE_LOGGING, NODE_DEBUG and
+-		// BUN_CONFIG_VERBOSE_FETCH) and read-only pins are never taken
+-		// from it.
++		// controls and read-only pins are never taken from it.
+ 		"&& "+envDataLoad(envFile, openCodeLaunchEnvDataDrop...),
+ 		// .env is agent-writable: re-pin config exports, unset injected
+ 		// overrides, and
+@@ -539,17 +537,9 @@ func (r OpenCodeRuntime) Run(ctx context.Context, params RunParams, printer *ui.
+ 			return -1, fmt.Errorf("opencode run: uploading retry prompt: %w", err)
+ 		}
+ 	}
+-
+-	// OpenCode's stderr goes to the job log, or at quiet to the stderr file;
+-	// mask credentials on the way (stderr_redact.go). The fallback watcher
+-	// stays outside so it matches its marker on the raw text. The flush is
+-	// deferred after endAgentStderr, so it runs first, before the file is
+-	// closed.
+ 	agentStderr, endAgentStderr := openAgentStderr(params, printer)
+ 	defer endAgentStderr()
+-	stderrW := newStderrRedactingWriter(agentStderr)
+-	defer func() { _ = stderrW.Flush() }()
+-	fallback := &openCodeFallbackWatcher{w: stderrW}
++	fallback := &openCodeFallbackWatcher{w: agentStderr}
+ 	stdout, execCmd, cancel, err := sandbox.ExecStreamReader(ctx, params.SandboxName, cmd, params.Timeout, fallback)
+ 	if err != nil {
+ 		return -1, err
+@@ -613,7 +603,6 @@ func (r OpenCodeRuntime) Run(ctx context.Context, params RunParams, printer *ui.
+ 	}
+ 
+ 	waitErr := execCmd.Wait()
+-	_ = stderrW.Flush()
+ 	exitCode := -1
+ 	if execCmd.ProcessState != nil {
+ 		exitCode = execCmd.ProcessState.ExitCode()
+diff --git a/internal/runtime/opencode_transcript.go b/internal/runtime/opencode_transcript.go
+index 8b49df814..e2310e5d4 100644
+--- a/internal/runtime/opencode_transcript.go
++++ b/internal/runtime/opencode_transcript.go
+@@ -34,7 +34,7 @@ func (r OpenCodeRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir,
+ 
+ 	remotePath := openCodeSandboxTranscriptPath()
+ 	stdout, _, _, err := sandbox.Exec(sandboxName,
+-		fmt.Sprintf("test -f %s && test ! -L %s && echo found || true", shellQuote(remotePath), shellQuote(remotePath)),
++		fmt.Sprintf("test -f %s && echo found || true", shellQuote(remotePath)),
+ 		10*time.Second,
+ 	)
+ 	if err != nil {
+@@ -55,10 +55,7 @@ func (r OpenCodeRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir,
+ 	f.Close()
+ 	localPath := filepath.Join(outputDir, localName)
+ 	os.Remove(localPath)
+-	// The path can change after the test above, so the download goes through
+-	// a temporary directory: a directory there would otherwise unpack its
+-	// contents into outputDir.
+-	if dlErr := downloadSingleRegularFile(sandbox.DownloadFile, sandboxName, remotePath, localPath, nil); dlErr != nil {
++	if dlErr := sandbox.DownloadFile(sandboxName, remotePath, localPath); dlErr != nil {
+ 		rep.skip("Failed to copy transcript: %v", dlErr)
+ 		return nil
+ 	}
+@@ -67,12 +64,12 @@ func (r OpenCodeRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir,
+ }
+ 
+ // ExtractDebugLog downloads OpenCode's stderr capture written when --debug is
+-// set, redacted (downloadRedactedDebugLog).
++// set.
+ func (r OpenCodeRuntime) ExtractDebugLog(sandboxName, localPath, debug string) error {
+ 	if debug == "" {
+ 		return nil
+ 	}
+-	return downloadRedactedDebugLog(sandboxName, r.WorkspaceDir()+"/"+openCodeDebugLogFile, localPath)
++	return sandbox.DownloadFile(sandboxName, r.WorkspaceDir()+"/"+openCodeDebugLogFile, localPath)
+ }
+ 
+ // ParseTranscriptErrors scans every JSONL file in transcriptDir (the extracted
+diff --git a/internal/runtime/pi_run.go b/internal/runtime/pi_run.go
+index 0bc31806d..60928c2c5 100644
+--- a/internal/runtime/pi_run.go
++++ b/internal/runtime/pi_run.go
+@@ -1086,12 +1086,7 @@ func (r PiRuntime) piExecModel(ctx context.Context, params RunParams, m *piManif
+ 	attemptParams.Model = modelSpec
+ 	cmd := buildPiRunCommand(attemptParams, m, exts, manifestSum)
+ 
+-	// pi's stderr goes to the job log, or at quiet to the stderr file; mask
+-	// credentials on the way (stderr_redact.go). Flushed when the attempt
+-	// ends, before the next attempt writes to the same sink.
+-	stderrW := newStderrRedactingWriter(agentStderr)
+-	defer func() { _ = stderrW.Flush() }()
+-	stdout, execCmd, cancel, err := sandbox.ExecStreamReader(ctx, params.SandboxName, cmd, timeout, stderrW)
++	stdout, execCmd, cancel, err := sandbox.ExecStreamReader(ctx, params.SandboxName, cmd, timeout, agentStderr)
+ 	if err != nil {
+ 		return piRunResult{exitCode: -1, execErr: err, modelSpec: modelSpec}
+ 	}
+@@ -1132,7 +1127,6 @@ func (r PiRuntime) piExecModel(ctx context.Context, params RunParams, m *piManif
+ 	}
+ 
+ 	waitErr := execCmd.Wait()
+-	_ = stderrW.Flush()
+ 	exitCode := -1
+ 	if execCmd.ProcessState != nil {
+ 		exitCode = execCmd.ProcessState.ExitCode()
+diff --git a/internal/runtime/pi_transcript.go b/internal/runtime/pi_transcript.go
+index a1eb5fb6a..c5bce7443 100644
+--- a/internal/runtime/pi_transcript.go
++++ b/internal/runtime/pi_transcript.go
+@@ -77,9 +77,8 @@ func (r PiRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, progre
+ 	// un-renamed one is what is left when Run never got that far.
+ 	read := r.piAgentUsagePath() + piSubagentUsageReadSuffix
+ 	if remote, _, _, uerr := sandbox.Exec(sandboxName,
+-		fmt.Sprintf("if %s; then echo %s; elif %s; then echo %s; fi",
+-			piNonEmptyRegularFileTest(read), shellQuote(read),
+-			piNonEmptyRegularFileTest(r.piAgentUsagePath()), shellQuote(r.piAgentUsagePath())),
++		fmt.Sprintf("if [ -s %s ]; then echo %s; elif [ -s %s ]; then echo %s; fi",
++			shellQuote(read), shellQuote(read), shellQuote(r.piAgentUsagePath()), shellQuote(r.piAgentUsagePath())),
+ 		10*time.Second,
+ 	); uerr == nil && strings.TrimSpace(remote) != "" {
+ 		remotePath := strings.TrimSpace(remote)
+@@ -91,7 +90,7 @@ func (r PiRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, progre
+ 		case createErr != nil:
+ 			rep.skip("Skipping the sub-agent usage file (path rejected): %s: %v", localName, createErr)
+ 		default:
+-			if dlErr := downloadSingleRegularFile(sandbox.DownloadFile, sandboxName, remotePath, localPath, nil); dlErr != nil {
++			if dlErr := sandbox.DownloadFile(sandboxName, remotePath, localPath); dlErr != nil {
+ 				rep.skip("Failed to copy the sub-agent usage file: %v", dlErr)
+ 			} else {
+ 				rep.saved("Saved sub-agent usage: %s", localName)
+@@ -100,7 +99,7 @@ func (r PiRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, progre
+ 	}
+ 
+ 	stdout, _, _, err := sandbox.Exec(sandboxName,
+-		fmt.Sprintf("find %s -type f -name '*.jsonl' 2>/dev/null || true", shellQuote(r.piSessionsDir())),
++		fmt.Sprintf("find %s -name '*.jsonl' 2>/dev/null || true", shellQuote(r.piSessionsDir())),
+ 		10*time.Second,
+ 	)
+ 	if err != nil {
+@@ -122,7 +121,7 @@ func (r PiRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, progre
+ 			rep.skip("Skipping (path rejected): %s: %v", localName, createErr)
+ 			continue
+ 		}
+-		if dlErr := downloadSingleRegularFile(sandbox.DownloadFile, sandboxName, remotePath, localPath, nil); dlErr != nil {
++		if dlErr := sandbox.DownloadFile(sandboxName, remotePath, localPath); dlErr != nil {
+ 			rep.skip("Failed to copy transcript: %v", dlErr)
+ 			continue
+ 		}
+@@ -131,15 +130,6 @@ func (r PiRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, progre
+ 	return nil
+ }
+ 
+-// piNonEmptyRegularFileTest is a shell test for a non-empty regular file at
+-// path that is not a symlink: `[ -s ]` alone is true for a directory and
+-// follows a symlink. The downloads go through downloadSingleRegularFile all
+-// the same, since the path can change between this test and the download.
+-func piNonEmptyRegularFileTest(path string) string {
+-	q := shellQuote(path)
+-	return fmt.Sprintf("[ -f %s ] && [ ! -L %s ] && [ -s %s ]", q, q, q)
+-}
+-
+ // reserveContainedFile checks localName against an os.Root opened on
+ // outputDir and returns the path to download to. Every name this file
+ // builds embeds the caller-supplied agentLabel, so none of them may be
+@@ -159,13 +149,12 @@ func reserveContainedFile(root *os.Root, outputDir, localName string) (string, e
+ 	return localPath, nil
+ }
+ 
+-// ExtractDebugLog downloads pi's stderr capture written when --debug is set,
+-// redacted (downloadRedactedDebugLog).
++// ExtractDebugLog downloads pi's stderr capture written when --debug is set.
+ func (r PiRuntime) ExtractDebugLog(sandboxName, localPath, debug string) error {
+ 	if debug == "" {
+ 		return nil
+ 	}
+-	return downloadRedactedDebugLog(sandboxName, r.WorkspaceDir()+"/"+piDebugLogFile, localPath)
++	return sandbox.DownloadFile(sandboxName, r.WorkspaceDir()+"/"+piDebugLogFile, localPath)
+ }
+ 
+ // ParseTranscriptErrors scans every JSONL file in transcriptDir (the
+diff --git a/internal/runtime/progress_text.go b/internal/runtime/progress_text.go
+index 9f2b70d80..33ca56993 100644
+--- a/internal/runtime/progress_text.go
++++ b/internal/runtime/progress_text.go
+@@ -9,10 +9,6 @@ import (
+ )
+ 
+ var progressRedactor = security.NewSecretRedactor()
+-
+-// debugOutputRedactor masks a CLI's stderr and debug log (redactDebugOutput),
+-// which can carry inspected objects the shared patterns do not cover.
+-var debugOutputRedactor = security.NewDebugOutputRedactor()
+ var progressUnicodeNormalizer = security.NewUnicodeNormalizer()
+ 
+ func taskProgressText(s string, limit int) string {
+diff --git a/internal/runtime/sanitize.go b/internal/runtime/sanitize.go
+index 659596ff5..9802222ed 100644
+--- a/internal/runtime/sanitize.go
++++ b/internal/runtime/sanitize.go
+@@ -1,7 +1,6 @@
+ package runtime
+ 
+ import (
+-	"fmt"
+ 	"regexp"
+ 	"strings"
+ )
+@@ -57,19 +56,3 @@ func sanitize(s string, preserveNewlines bool) string {
+ 	}
+ 	return buf.String()
+ }
+-
+-// QuoteForLog quotes s for one log line: %q escapes newlines and control
+-// characters, and a legacy "##[" workflow command, which the runner matches
+-// anywhere in a line, is broken up.
+-func QuoteForLog(s string) string {
+-	return strings.ReplaceAll(fmt.Sprintf("%q", s), "##[", `#\#[`)
+-}
+-
+-// logSafeError is an error whose text is printed through QuoteForLog, for
+-// an error that names a path from the sandbox's file tree. errors.Is and
+-// errors.As still see the wrapped error.
+-type logSafeError struct{ err error }
+-
+-func (e logSafeError) Error() string { return QuoteForLog(e.err.Error()) }
+-
+-func (e logSafeError) Unwrap() error { return e.err }
+diff --git a/internal/runtime/stderr_redact.go b/internal/runtime/stderr_redact.go
+deleted file mode 100644
+index c81adb5e8..000000000
+--- a/internal/runtime/stderr_redact.go
++++ /dev/null
+@@ -1,389 +0,0 @@
+-package runtime
+-
+-import (
+-	"bytes"
+-	"cmp"
+-	"io"
+-	"regexp"
+-	"slices"
+-	"strings"
+-	"sync"
+-	"unicode"
+-
+-	"github.com/fullsend-ai/fullsend/internal/security"
+-)
+-
+-// Live stderr redaction for every runtime.
+-//
+-// The runner streams the CLI's stderr to its own os.Stderr, which is the job
+-// log. A debug switch set in the sandbox, or a CLI's own error output, can put
+-// credentials there (an access token, an authorization header), and nothing
+-// else masks that stream. stderrRedactingWriter applies the shared patterns
+-// and the debug-output ones (redactDebugOutput) to each line before it is
+-// written.
+-//
+-// Limits: output is held until its newline arrives, so a partial line (a
+-// progress spinner) shows up only once the line ends or Flush runs. A line
+-// longer than stderrRedactMaxLine+stderrRedactOverlap with no newline is
+-// written in chunks of up to stderrRedactMaxLine bytes (up to
+-// stderrRedactMaxLine+stderrRedactOverlap when a match starts the chunk), each
+-// redacted on its own. The cut never falls inside a match: the writer finds every pattern's
+-// match in the first stderrRedactMaxLine+stderrRedactOverlap bytes and moves
+-// the cut to the start (or, for a match at the very start, the end) of any
+-// match it would split (stderrRedactCut), treating overlapping matches as one.
+-// So a credential written in one of the shared forms is masked whole, wherever
+-// it sits, as long as the run of overlapping matches around it fits in
+-// stderrRedactOverlap bytes; a longer run (one long match, or a chain of
+-// overlapping ones) can still be cut.
+-// The buffer holds at most stderrRedactMaxLine+stderrRedactOverlap bytes plus
+-// the latest write.
+-//
+-// A sensitive field whose value a logger wraps onto the next line
+-// ("access_token:" alone on a line, the value indented below it) is masked
+-// there too: a full line that ends with such a field name and its separator
+-// makes the writer mask a value at the start of the next line, and only that
+-// line (maskWrappedFieldValue). Limits: a value wrapped over more than one
+-// line is masked on its first line only; a value behind a per-line log
+-// prefix, in a YAML list item, or a bare one with no digit or no letter is
+-// not matched there (the shared patterns still apply to every line); a
+-// version or model name after a field name is masked like a value.
+-//
+-// A PEM private key spans many lines, so no single line matches the shared
+-// private_key pattern; the writer tracks the block across lines and chunks
+-// instead (maskKeyBlock). What it guarantees, for a marker whose gaps are 1
+-// to 8 spaces or tabs (security.PEMLineBeginRe):
+-//   - From a BEGIN marker to its END marker, every run of 16 or more base64
+-//     characters is masked, as is every blank, PEM header or base64-only
+-//     line, whatever text a logger adds around the runs.
+-//   - The chunk cut never splits such a marker: a whole one counts as a match,
+-//     one cut off at the end of the look-ahead is kept for the next chunk, and
+-//     a look-ahead that opens with one too long for it is extended by up to
+-//     security.PEMMarkerMaxLen bytes.
+-//
+-// Limits:
+-//   - A block closes early at a line with no such run and more than key
+-//     body on it, such as a short last body line with a log prefix, or after
+-//     security.MaxKeyBodyLines lines.
+-//   - A marker with a longer gap, or one broken across lines (the scanner's
+-//     private_key pattern allows any whitespace, newlines included), is not
+-//     tracked; a line-by-line writer cannot see it.
+-//   - Flush writes the partial line as it is, so a Flush in the middle of a
+-//     marker splits it; call Flush only at the end of the stream.
+-
+-// stderrRedactMaxLine bounds a chunk. Each chunk is scanned twice (for the
+-// cut, then to redact), so a larger one only adds latency to a line that long.
+-const stderrRedactMaxLine = 1 << 20
+-
+-// stderrRedactOverlap is the look-ahead past a chunk the cut is chosen with:
+-// larger than any credential match the patterns produce on one line.
+-const stderrRedactOverlap = 4 << 10
+-
+-// stderrRedactingWriter redacts a plain-text stream line by line as it is
+-// written. Partial lines are buffered until their newline arrives; Flush
+-// writes a stream that ends without one.
+-type stderrRedactingWriter struct {
+-	mu      sync.Mutex
+-	w       io.Writer
+-	max     int
+-	overlap int
+-	buf     bytes.Buffer
+-	// inKey is set inside a PEM private-key block whose END marker has not
+-	// arrived, and keyLines counts its lines. midLine is set when the last
+-	// emit ended without a newline, and afterBegin when that unfinished line
+-	// holds the block's BEGIN marker (maskKeyBlock).
+-	inKey      bool
+-	keyLines   int
+-	midLine    bool
+-	afterBegin bool
+-	// fieldPending is set when the last full line ended with a sensitive
+-	// field name and its separator and no value, so the value starts on the
+-	// next line (maskWrappedFieldValue).
+-	fieldPending bool
+-}
+-
+-// stderrWrappedFieldKeyRe matches a line that ends with a sensitive field
+-// name and its separator, with the value left for the next line, as a
+-// logger that wraps long values prints it ("access_token:" then the value
+-// indented on the next line).
+-var stderrWrappedFieldKeyRe = regexp.MustCompile(`(?i)(?:^|[\s{,("'])[A-Za-z0-9_$.-]*(?:token|secret|password|passwd|credential|api[_-]?key|authorization|cookie)[A-Za-z0-9_$.-]*['"]?\s*[:=]\s*$`)
+-
+-// stderrWrappedFieldQuotedRe matches a quoted value at the start of the line
+-// after such a field. stderrWrappedFieldBareRe matches a bare one, after an
+-// optional auth scheme word: a run of 8 or more characters up to whitespace,
+-// a quote or a delimiter. stderrURLSchemeRe tells a URL from a value.
+-var (
+-	stderrWrappedFieldQuotedRe = regexp.MustCompile(`^\s*(?:"((?:[^"\\\r\n]|\\.)+)|'((?:[^'\\\r\n]|\\.)+))`)
+-	stderrWrappedFieldBareRe   = regexp.MustCompile(`(?i)^\s*(?:(?:basic|bearer|token)\s+)?([^\s'",;}\]]{8,})`)
+-	stderrURLSchemeRe          = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+-)
+-
+-// maskWrappedFieldValue masks the value at the start of line, for a line
+-// that follows one stderrWrappedFieldKeyRe matched. A bare value must hold
+-// both a letter and a digit, as generated credentials and most passwords do,
+-// and is left alone when it is a URL or ends in a colon (a nested key such
+-// as "minLength:"), so ordinary text after a field name stays readable.
+-func maskWrappedFieldValue(line string) string {
+-	if loc := stderrWrappedFieldQuotedRe.FindStringSubmatchIndex(line); loc != nil {
+-		// The value runs to the quote that opened it, so a double-quoted
+-		// value may hold an apostrophe and a single-quoted one a double quote;
+-		// a backslash-escaped quote does not end it.
+-		start, end := loc[2], loc[3]
+-		if start < 0 {
+-			start, end = loc[4], loc[5]
+-		}
+-		// The 8-byte minimum counts bytes, so an escape pair counts as two.
+-		if end-start < 8 {
+-			return line
+-		}
+-		// A quoted name followed by a separator is a key with its value on
+-		// the same line ('refresh_token': '...'); leave it for the shared
+-		// patterns, which need the name to find the value.
+-		rest := line[end:]
+-		if rest != "" && rest[0] == line[start-1] {
+-			rest = rest[1:]
+-		}
+-		if r := strings.TrimLeft(rest, " \t"); strings.HasPrefix(r, ":") || strings.HasPrefix(r, "=") {
+-			return line
+-		}
+-		return line[:start] + stderrKeyRunMask + line[end:]
+-	}
+-	loc := stderrWrappedFieldBareRe.FindStringSubmatchIndex(line)
+-	if loc == nil {
+-		return line
+-	}
+-	value := line[loc[2]:loc[3]]
+-	if !strings.ContainsAny(value, "0123456789") || !strings.ContainsFunc(value, unicode.IsLetter) ||
+-		strings.HasSuffix(value, ":") || stderrURLSchemeRe.MatchString(value) {
+-		return line
+-	}
+-	return line[:loc[2]] + stderrKeyRunMask + line[loc[3]:]
+-}
+-
+-func newStderrRedactingWriter(w io.Writer) *stderrRedactingWriter {
+-	return &stderrRedactingWriter{w: w, max: stderrRedactMaxLine, overlap: stderrRedactOverlap}
+-}
+-
+-// Write always reports the full input as consumed, so a wrapper that counts
+-// the bytes it passed on sees no short write.
+-func (s *stderrRedactingWriter) Write(p []byte) (int, error) {
+-	s.mu.Lock()
+-	defer s.mu.Unlock()
+-	s.buf.Write(p)
+-	for {
+-		data := s.buf.Bytes()
+-		limit := s.max + s.overlap
+-		i := bytes.IndexByte(data, '\n')
+-		if len(data) >= limit && security.PEMPartialMarkerStart(string(data[:limit])) == 0 {
+-			// The look-ahead opens with a private-key marker it is too short
+-			// to hold. Look at most PEMMarkerMaxLen bytes further, so the
+-			// marker is seen whole and stays in one chunk.
+-			limit += security.PEMMarkerMaxLen
+-		}
+-		if i >= 0 && i < limit {
+-			line := s.buf.Next(i + 1)
+-			if err := s.emit(line[:i], true); err != nil {
+-				return len(p), err
+-			}
+-			continue
+-		}
+-		if len(data) < limit {
+-			return len(p), nil
+-		}
+-		// No newline within the limit: write a redacted chunk rather than
+-		// grow without bound.
+-		if err := s.emit(s.buf.Next(stderrRedactCut(data[:limit], s.max)), false); err != nil {
+-			return len(p), err
+-		}
+-	}
+-}
+-
+-// stderrRedactCut returns where to end the next chunk of region, a line
+-// prefix with no newline that is longer than size. It prefers the last
+-// whitespace in the second half of [0:size], else size, and then moves the cut
+-// out of any match of the debug-output patterns in region: to the match's
+-// start, or to its end when the match starts the region. Overlapping matches
+-// are merged first, so the result is inside none of them, and every match
+-// lies wholly in the chunk or in what stays buffered. Private-key markers
+-// count as matches, and so does a marker region ends partway through; the cut
+-// never falls inside that one, even when a match from the start runs into it.
+-// size is clamped to [1, len(region)], so a non-empty region always yields a
+-// cut past 0.
+-func stderrRedactCut(region []byte, size int) int {
+-	if len(region) == 0 {
+-		return 0
+-	}
+-	size = min(max(size, 1), len(region))
+-	cut := size
+-	if j := bytes.LastIndexAny(region[size/2:size], " \t\r"); j >= 0 {
+-		cut = size/2 + j + 1
+-	}
+-	spans := debugOutputRedactor.MatchSpans(string(region))
+-	// A private-key marker is kept in one chunk so emit can tell where a
+-	// block starts and ends: a whole one is a span like any match, and one
+-	// cut off at the end of region is a span up to the end.
+-	spans = append(spans, security.PEMMarkerSpans(string(region))...)
+-	partial := security.PEMPartialMarkerStart(string(region))
+-	if partial >= 0 {
+-		spans = append(spans, [2]int{partial, len(region)})
+-	}
+-	slices.SortFunc(spans, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })
+-	for k := 0; k < len(spans); {
+-		start, end := spans[k][0], spans[k][1]
+-		for k++; k < len(spans) && spans[k][0] < end; k++ {
+-			end = max(end, spans[k][1])
+-		}
+-		if start < cut && cut < end {
+-			cut = end
+-			if start > 0 {
+-				cut = start
+-			}
+-			break
+-		}
+-	}
+-	// A run of matches from the start that reaches into the cut-off marker
+-	// would put the cut inside it; cut before the marker instead, even though
+-	// that splits the match (its value is the marker's opening).
+-	if partial > 0 && cut > partial {
+-		cut = partial
+-	}
+-	return cut
+-}
+-
+-// Flush writes any buffered partial line, redacted. Call it once the command
+-// has exited (after Wait), on every path.
+-func (s *stderrRedactingWriter) Flush() error {
+-	s.mu.Lock()
+-	defer s.mu.Unlock()
+-	if s.buf.Len() == 0 {
+-		return nil
+-	}
+-	return s.emit(s.buf.Next(s.buf.Len()), false)
+-}
+-
+-func (s *stderrRedactingWriter) emit(text []byte, newline bool) error {
+-	raw := string(text)
+-	// Only a full line can leave a value for the next one; a chunk of a
+-	// longer line cannot, since its text continues on the same line. A key
+-	// line is never masked as a value, so a key nested under another one
+-	// passes the wait on to its own value.
+-	keyLine := newline && !s.inKey && stderrWrappedFieldKeyRe.MatchString(raw)
+-	// A private-key marker is left for maskKeyBlock, which masks the whole
+-	// block; masking it here would hide the marker and leave the block
+-	// untracked. A chunk that ends partway through a marker counts too; a
+-	// full line cannot carry a marker into the next one.
+-	if s.fieldPending && !s.midLine && !s.inKey && !keyLine &&
+-		!security.PEMLineBeginRe.MatchString(raw) &&
+-		(newline || security.PEMPartialMarkerStart(raw) < 0) {
+-		raw = maskWrappedFieldValue(raw)
+-	}
+-	s.fieldPending = keyLine
+-	out, dropped := s.maskKeyBlock(raw, newline)
+-	s.midLine = !newline
+-	if dropped {
+-		return nil
+-	}
+-	if newline {
+-		out += "\n"
+-	}
+-	_, err := io.WriteString(s.w, out)
+-	return err
+-}
+-
+-// stderrKeyPlaceholder replaces a private-key block, written once at its BEGIN
+-// marker; stderrKeyRunMask replaces a run of key body inside a line that has
+-// other text on it.
+-const (
+-	stderrKeyPlaceholder = "[REDACTED PRIVATE KEY]"
+-	stderrKeyRunMask     = "***"
+-)
+-
+-// maskKeyBlock redacts text, one line or chunk (newline reports that it ends
+-// a line), and masks any part of a PEM private-key block in it. The shared
+-// private_key pattern needs the whole block in one string, which a
+-// line-by-line writer never has, so the writer tracks the block itself:
+-//
+-//   - At a BEGIN marker (security.PEMLineBeginRe), the text before it is
+-//     redacted and written, then the placeholder, and a block is open.
+-//   - In an open block, everything up to and including an END marker is
+-//     dropped and the block is closed; the rest is handled as new text.
+-//   - A line that is nothing but key block (security.IsPEMBodyLine: blank, a
+-//     PEM header, or base64 only) is dropped.
+-//   - In any other text, every run of key body (security.MaskPEMBodyRuns: 16
+-//     or more base64 characters, or a shorter one at a chunk cut) is replaced
+-//     by stderrKeyRunMask, and the rest of the line, a log prefix say, is
+-//     redacted and written; text with no letter or digit left beside the
+-//     runs (quotes, a table border) is dropped with them.
+-//   - Text with no such run closes the block and is redacted and written as
+-//     usual, except the rest of the line that holds the BEGIN marker (a
+-//     closing quote, a colour reset), which is written and leaves the block
+-//     open. The line after security.MaxKeyBodyLines lines of one block also
+-//     closes it. With no block open, bare base64 lines are written as they
+-//     are.
+-//
+-// dropped reports that nothing, not even the newline, should be written.
+-func (s *stderrRedactingWriter) maskKeyBlock(text string, newline bool) (out string, dropped bool) {
+-	var b strings.Builder
+-	// cont is set when text continues a line already under way: a chunk after
+-	// a chunk, or the rest of the line after a BEGIN marker. Such text may
+-	// start partway through a run of key body.
+-	cont := s.midLine
+-	touched := false
+-	// afterBegin is set for the rest of the line that holds a BEGIN marker,
+-	// which never closes the block: the next line decides. It carries over
+-	// to later chunks of that line through s.afterBegin.
+-	afterBegin := cont && s.afterBegin
+-	defer func() { s.afterBegin = afterBegin && !newline }()
+-	for {
+-		if !s.inKey {
+-			loc := security.PEMLineBeginRe.FindStringIndex(text)
+-			if loc == nil {
+-				b.WriteString(redactDebugOutput(text))
+-				break
+-			}
+-			b.WriteString(redactDebugOutput(text[:loc[0]]))
+-			b.WriteString(stderrKeyPlaceholder)
+-			s.inKey, s.keyLines, touched, cont, afterBegin = true, 0, true, true, true
+-			text = text[loc[1]:]
+-			continue
+-		}
+-		touched = true
+-		if loc := security.PEMLineEndRe.FindStringIndex(text); loc != nil {
+-			s.inKey, afterBegin = false, false
+-			text = text[loc[1]:]
+-			cont = true
+-			continue
+-		}
+-		if strings.TrimSpace(text) == "" {
+-			break
+-		}
+-		if !cont {
+-			// A new line of the block: count it against the cap.
+-			if s.keyLines >= security.MaxKeyBodyLines {
+-				s.inKey = false
+-				continue
+-			}
+-			if security.IsPEMBodyLine(text) {
+-				s.keyLines++
+-				break
+-			}
+-		}
+-		masked, runs, rest := security.MaskPEMBodyRuns(text, stderrKeyRunMask, cont, !newline)
+-		if runs == 0 {
+-			if afterBegin {
+-				b.WriteString(redactDebugOutput(text))
+-				break
+-			}
+-			s.inKey = false
+-			continue
+-		}
+-		if !cont {
+-			s.keyLines++
+-		}
+-		if rest {
+-			b.WriteString(redactDebugOutput(masked))
+-		}
+-		break
+-	}
+-	out = b.String()
+-	return out, touched && strings.TrimSpace(out) == ""
+-}
+diff --git a/internal/sandbox/safedownload.go b/internal/sandbox/safedownload.go
+index d70228f1e..95e00c73c 100644
+--- a/internal/sandbox/safedownload.go
++++ b/internal/sandbox/safedownload.go
+@@ -1212,40 +1212,27 @@ func SafeDownload(sandboxName, remoteDir, localDir string, snapshot RepositorySn
+ 	return fmt.Errorf("safe download from sandbox failed after %d attempts: %w", safeDownloadAttempts, errors.Join(errs...))
+ }
+ 
+-// cleanupStagingDir removes a staging tree with RemoveTree.
++// cleanupStagingDir removes a staging tree after restoring write permission
++// to its directories. Permission restoration is best effort and does not
++// follow symlinks; os.RemoveAll provides the authoritative cleanup result.
+ func cleanupStagingDir(stagingDir string) error {
+-	if err := RemoveTree(stagingDir); err != nil {
+-		return fmt.Errorf("removing staging directory %s: %w", stagingDir, err)
+-	}
+-	return nil
+-}
+-
+-// RemoveTree removes path and everything under it after giving the owner
+-// full access to each directory in it. A download keeps the directory modes
+-// it had in the sandbox, and os.RemoveAll alone cannot empty a directory
+-// without write permission. Permission restoration is best effort and does
+-// not follow symlinks (path itself is not followed either); os.RemoveAll
+-// provides the authoritative result.
+-func RemoveTree(path string) error {
+-	_ = filepath.WalkDir(path, func(p string, entry os.DirEntry, walkErr error) error {
++	_ = filepath.WalkDir(stagingDir, func(path string, entry os.DirEntry, walkErr error) error {
+ 		if walkErr != nil {
+-			// The directory above p is inside the tree unless p is path
+-			// itself; the tree's own parent is never changed.
+-			if p == path {
+-				return nil
+-			}
+-			parent := filepath.Dir(p)
++			parent := filepath.Dir(path)
+ 			if info, err := os.Lstat(parent); err == nil && info.IsDir() {
+-				_ = os.Chmod(parent, 0o700)
++				_ = os.Chmod(parent, 0o755)
+ 			}
+ 			return nil
+ 		}
+ 		if entry.IsDir() {
+-			_ = os.Chmod(p, 0o700)
++			_ = os.Chmod(path, 0o755)
+ 		}
+ 		return nil
+ 	})
+-	return os.RemoveAll(path)
++	if err := os.RemoveAll(stagingDir); err != nil {
++		return fmt.Errorf("removing staging directory %s: %w", stagingDir, err)
++	}
++	return nil
+ }
+ 
+ // replaceDownload publishes a sanitized staging directory at localDir by
+diff --git a/internal/security/jsonsanitize.go b/internal/security/jsonsanitize.go
+index 15bcff9ca..7efdc75d8 100644
+--- a/internal/security/jsonsanitize.go
++++ b/internal/security/jsonsanitize.go
+@@ -506,7 +506,7 @@ func unterminatedKeyRecords(view []byte, records [][2]int, crossing [][2]int) []
+ 			last = first
+ 		}
+ 		scanned = first
+-		for r := first + 1; r < stop && r-first <= MaxKeyBodyLines; r++ {
++		for r := first + 1; r < stop && r-first <= maxKeyBodyLines; r++ {
+ 			if !hasKeyBodyLine(view[records[r][0]:records[r][1]], false, last >= 0) {
+ 				break
+ 			}
+diff --git a/internal/security/pem.go b/internal/security/pem.go
+deleted file mode 100644
+index d719ce913..000000000
+--- a/internal/security/pem.go
++++ /dev/null
+@@ -1,163 +0,0 @@
+-package security
+-
+-import (
+-	"cmp"
+-	"regexp"
+-	"slices"
+-	"strings"
+-)
+-
+-// Helpers for callers that see a PEM private key a line or a chunk at a time,
+-// such as a stream redactor, and so cannot rely on the private_key pattern,
+-// which needs the whole block in one string.
+-
+-// pemLineMaxSpace bounds each gap inside a marker PEMLineBeginRe and
+-// PEMLineEndRe match: 1 to pemLineMaxSpace spaces or tabs. The scanner's
+-// markers accept any whitespace (\s+), newlines included; a stream redactor
+-// needs a bound so it can tell how far a marker can reach (PEMMarkerMaxLen).
+-const pemLineMaxSpace = 8
+-
+-// PEMLineBeginRe and PEMLineEndRe match one private-key marker within a line:
+-// the scanner's markers with each gap limited to 1 to 8 spaces or tabs.
+-var (
+-	PEMLineBeginRe = regexp.MustCompile(pemMarkerPattern("BEGIN", `[ \t]{1,8}`))
+-	PEMLineEndRe   = regexp.MustCompile(pemMarkerPattern("END", `[ \t]{1,8}`))
+-)
+-
+-// PEMMarkerMaxLen is the longest text PEMLineBeginRe or PEMLineEndRe can
+-// match: the longest marker with every gap at its bound.
+-const PEMMarkerMaxLen = len("-----BEGIN") + len("OPENSSH") + len("PRIVATE KEY-----") + 2*pemLineMaxSpace
+-
+-// pemHeaderLineRe matches the RFC 1421 headers an encrypted key carries
+-// between its BEGIN marker and its body.
+-var pemHeaderLineRe = regexp.MustCompile(`\A(?:Proc-Type|DEK-Info):`)
+-
+-// IsPEMBodyLine reports whether line, a whole line that follows a BEGIN
+-// marker, is nothing but key block: blank, a PEM header (Proc-Type:,
+-// DEK-Info:), or base64 characters only, of any length. Use it only once a
+-// BEGIN marker has been seen.
+-func IsPEMBodyLine(line string) bool {
+-	line = strings.TrimSpace(line)
+-	return line == "" || pemHeaderLineRe.MatchString(line) || keyBodyLineRe.MatchString(line)
+-}
+-
+-// PEMBodyRunMin is the shortest run of key-body characters MaskPEMBodyRuns
+-// masks on its own. A PEM body line is 64 characters (76 for some tools), so
+-// every body line but the last holds a run this long whatever a logger puts
+-// around it, while English words and most identifiers are shorter.
+-// maskSurvivingKeyBodies masks whole base64 lines from 8 characters, but a
+-// run inside other text needs a longer floor to leave that text alone.
+-const PEMBodyRunMin = 16
+-
+-// pemBodyRunRe matches a run of key-body characters: base64 and backslash, so
+-// a body whose line breaks were written as \n escapes is one run.
+-var pemBodyRunRe = regexp.MustCompile(`[A-Za-z0-9+/=\\]+`)
+-
+-// MaskPEMBodyRuns replaces with mask every run of base64 characters and
+-// backslashes in text that is at least PEMBodyRunMin bytes long, or that
+-// touches the start of text when openStart is set or its end when openEnd is
+-// set (text was cut there, so the run may be part of a longer one). runs is
+-// the number replaced; rest reports whether a letter or digit is left outside
+-// them. Use it only inside a private-key block.
+-func MaskPEMBodyRuns(text, mask string, openStart, openEnd bool) (masked string, runs int, rest bool) {
+-	var b strings.Builder
+-	last := 0
+-	for _, loc := range pemBodyRunRe.FindAllStringIndex(text, -1) {
+-		long := loc[1]-loc[0] >= PEMBodyRunMin ||
+-			openStart && loc[0] == 0 || openEnd && loc[1] == len(text)
+-		if !long {
+-			rest = true
+-			continue
+-		}
+-		b.WriteString(text[last:loc[0]])
+-		b.WriteString(mask)
+-		last = loc[1]
+-		runs++
+-	}
+-	b.WriteString(text[last:])
+-	return b.String(), runs, rest
+-}
+-
+-// PEMMarkerSpans returns the byte range [start, end) of every PEMLineBeginRe
+-// and PEMLineEndRe match in text, sorted by start. A caller that splits a
+-// stream into chunks can cut outside every span, and before
+-// PEMPartialMarkerStart, so no marker is ever split between two chunks.
+-func PEMMarkerSpans(text string) [][2]int {
+-	var spans [][2]int
+-	for _, re := range []*regexp.Regexp{PEMLineBeginRe, PEMLineEndRe} {
+-		for _, loc := range re.FindAllStringIndex(text, -1) {
+-			spans = append(spans, [2]int{loc[0], loc[1]})
+-		}
+-	}
+-	slices.SortFunc(spans, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })
+-	return spans
+-}
+-
+-// PEMPartialMarkerStart returns where a marker that text ends partway through
+-// ("-----BEGIN RSA PRI") starts, or -1 when text does not end in one. Such a
+-// marker starts within the last PEMMarkerMaxLen bytes. The closing dashes of a
+-// whole marker are not taken for the start of another.
+-func PEMPartialMarkerStart(text string) int {
+-	from := max(0, len(text)-PEMMarkerMaxLen)
+-	for _, span := range PEMMarkerSpans(text) {
+-		from = max(from, span[1])
+-	}
+-	for i := from; i < len(text); i++ {
+-		if text[i] == '-' && isPEMMarkerPrefix(text[i:]) {
+-			return i
+-		}
+-	}
+-	return -1
+-}
+-
+-// pemMarkerParts lists each marker PEMLineBeginRe and PEMLineEndRe match as
+-// its fixed parts, with "" standing for a gap of 1 to pemLineMaxSpace spaces
+-// or tabs.
+-var pemMarkerParts = func() [][]string {
+-	var forms [][]string
+-	for _, word := range []string{"-----BEGIN", "-----END"} {
+-		forms = append(forms, []string{word, "", "PRIVATE KEY-----"})
+-		for _, kind := range []string{"RSA", "EC", "OPENSSH"} {
+-			forms = append(forms, []string{word, "", kind, "", "PRIVATE KEY-----"})
+-		}
+-	}
+-	return forms
+-}()
+-
+-// isPEMMarkerPrefix reports whether s is a proper prefix of a text
+-// PEMLineBeginRe or PEMLineEndRe matches.
+-func isPEMMarkerPrefix(s string) bool {
+-	for _, parts := range pemMarkerParts {
+-		if isPrefixOfParts(s, parts) {
+-			return true
+-		}
+-	}
+-	return false
+-}
+-
+-func isPrefixOfParts(s string, parts []string) bool {
+-	for i, part := range parts {
+-		if s == "" {
+-			return true
+-		}
+-		if part == "" {
+-			n := 0
+-			for n < len(s) && (s[n] == ' ' || s[n] == '\t') {
+-				n++
+-			}
+-			if n == 0 || n > pemLineMaxSpace {
+-				return false
+-			}
+-			s = s[n:]
+-			continue
+-		}
+-		if len(s) < len(part) || len(s) == len(part) && i < len(parts)-1 {
+-			return strings.HasPrefix(part, s)
+-		}
+-		if !strings.HasPrefix(s, part) {
+-			return false
+-		}
+-		s = s[len(part):]
+-	}
+-	return false
+-}
+diff --git a/internal/security/redactor.go b/internal/security/redactor.go
+index f77607381..cd7a64032 100644
+--- a/internal/security/redactor.go
++++ b/internal/security/redactor.go
+@@ -90,17 +90,6 @@ func NewSecretRedactor() *SecretRedactor {
+ 	}
+ }
+ 
+-// NewDebugOutputRedactor creates a redactor with the default pattern set plus
+-// debugOutputPatterns. Use it only on a CLI's stderr and debug log, which are
+-// plain text a debug switch writes. Agent-written text (results, review
+-// bodies, output files) uses NewSecretRedactor: an unquoted "password: '...'"
+-// there is prose, not a credential.
+-func NewDebugOutputRedactor() *SecretRedactor {
+-	r := NewSecretRedactor()
+-	r.structuralPatterns = append(r.structuralPatterns, debugOutputPatterns()...)
+-	return r
+-}
+-
+ func (s *SecretRedactor) Name() string { return "secret_redactor" }
+ 
+ func (s *SecretRedactor) Scan(text string) ScanResult {
+@@ -255,37 +244,6 @@ func (s *SecretRedactor) scan(text string, wholeValueOnly bool) ScanResult {
+ 	return result
+ }
+ 
+-// MatchSpans returns the byte range [start, end) of every match in text: each
+-// registered runtime secret occurrence and each pattern's full match, found on
+-// text as given (not on a partly redacted copy). Spans may overlap. A caller
+-// that splits text and scans the parts separately can cut outside every span,
+-// so each match falls wholly in one part.
+-func (s *SecretRedactor) MatchSpans(text string) [][2]int {
+-	var spans [][2]int
+-	runtimeSecrets := s.runtimeSecrets
+-	if runtimeSecrets == nil {
+-		runtimeSecrets = runtimeSecretSnapshot
+-	}
+-	for _, secret := range runtimeSecrets() {
+-		for off := 0; ; {
+-			i := strings.Index(text[off:], secret)
+-			if i < 0 {
+-				break
+-			}
+-			spans = append(spans, [2]int{off + i, off + i + len(secret)})
+-			off += i + 1
+-		}
+-	}
+-	for _, group := range [][]secretPattern{s.prefixPatterns, s.structuralPatterns} {
+-		for _, p := range group {
+-			for _, loc := range p.regex.FindAllStringIndex(text, -1) {
+-				spans = append(spans, [2]int{loc[0], loc[1]})
+-			}
+-		}
+-	}
+-	return spans
+-}
+-
+ // authorPathValue matches the author values the json_field rule leaves
+ // unmasked: an absolute path of at least 10 bytes made only of letters,
+ // digits, '_', '.', '/' and '-'. Such a value has no quote, colon,
+@@ -390,19 +348,11 @@ func defaultPrefixPatterns() []secretPattern {
+ // which keys are sensitive.
+ const sensitiveKeyAlternation = `key|token|secret|password|credential|auth`
+ 
+-// pemMarkerPattern is the pattern of a PEM private-key marker whose word is
+-// BEGIN or END, with space as the pattern of the gap after the word and after
+-// the key type. The scanner and the stream helpers (pem.go) build their
+-// markers from it with different gaps.
+-func pemMarkerPattern(word, space string) string {
+-	return `-----` + word + space + `(?:RSA` + space + `|EC` + space + `|OPENSSH` + space + `)?PRIVATE KEY-----`
+-}
+-
+ // The PEM private-key markers, and the block they bracket. privateKeyPattern
+ // is shared with the split-PEM check in jsonsanitize.go.
+-var (
+-	pemBeginMarker    = pemMarkerPattern("BEGIN", `\s+`)
+-	pemEndMarker      = pemMarkerPattern("END", `\s+`)
++const (
++	pemBeginMarker    = `-----BEGIN\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE KEY-----`
++	pemEndMarker      = `-----END\s+(?:RSA\s+|EC\s+|OPENSSH\s+)?PRIVATE KEY-----`
+ 	privateKeyPattern = pemBeginMarker + `[\s\S]*?` + pemEndMarker
+ )
+ 
+@@ -412,11 +362,11 @@ var privateKeyPartsRe = regexp.MustCompile(`(` + pemBeginMarker + `)([\s\S]*?)(`
+ // minKeyBodyLine is the shortest body line maskSurvivingKeyBodies masks on its
+ // own; a shorter line is too likely to occur in unrelated text. Only lines of
+ // base64 or hex characters are masked line by line, so JSON or other
+-// structure around them is never replaced, and at most MaxKeyBodyLines lines
++// structure around them is never replaced, and at most maxKeyBodyLines lines
+ // per block, which is more than a real key body has.
+ const (
+ 	minKeyBodyLine  = 8
+-	MaxKeyBodyLines = 256
++	maxKeyBodyLines = 256
+ )
+ 
+ var keyBodyLineRe = regexp.MustCompile(`\A[A-Za-z0-9+/=]+\z`)
+@@ -464,7 +414,7 @@ func maskSurvivingKeyBodies(text string, blocks [][]string) string {
+ 			if len(line) >= minKeyBodyLine && keyBodyLineRe.MatchString(line) {
+ 				pairs = append(pairs, line, masked)
+ 			}
+-			if len(pairs) >= 2*MaxKeyBodyLines {
++			if len(pairs) >= 2*maxKeyBodyLines {
+ 				break
+ 			}
+ 		}
+@@ -486,9 +436,7 @@ func defaultStructuralPatterns() []secretPattern {
+ 		// space, as in the PostToolUse hook.
+ 		{"env_assignment", `(?i)(?:^|\s)(?:export\s+)?((?:[A-Za-z0-9]+_)*(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL|PASSWD|AUTH|API_KEY)(?:_[A-Za-z0-9]+)*)\s*=\s*(?:['"](?:(?:basic|bearer|token)[ \t]+)?)?([^\s"'}\]),;]{8,})['"]?`},
+ 		{"json_field", `(?:"[^"]*(?i:` + sensitiveKeyAlternation + `)[^"]*"|'[^']*(?i:` + sensitiveKeyAlternation + `)[^']*')\s*:\s*(?:"([^"]{8,})"|'([^']{8,})')`},
+-		// The value may be quoted: YAML (authorization: "Bearer <token>") and
+-		// Node's http debug, which prints headers as an inspected object
+-		// (authorization: 'Bearer ...').
++		// The optional quote covers YAML: authorization: "Bearer <token>".
+ 		{"auth_header", `(?i)(?:Authorization|X-Api-Key|X-Auth-Token)\s*:\s*['"]?(?:(?:Basic|Bearer|Token)\s+)?([^\s"'}\]),;]{12,})`},
+ 		{"private_key", privateKeyPattern},
+ 		{"db_connection_password", `(?:postgres(?:ql)?|mysql|mongodb|redis)://[^:]+:([^\s"'}\]),;]{4,})@[^@\s/]+`},
+@@ -500,19 +448,3 @@ func defaultStructuralPatterns() []secretPattern {
+ 	}
+ 	return result
+ }
+-
+-// debugOutputPatterns match the shapes debug logging prints and agent text
+-// rarely does. An inspected JavaScript object has unquoted keys
+-// ({ access_token: '...' }). A value starts right after the colon, stays on
+-// one line and may hold the other kind of quote, as Node prints a string that
+-// has one ({ password: "it's..." }, { password: 'say "x"...' }). A
+-// single-quoted value that holds a double quote must also end where an
+-// inspected value does, at a delimiter or the end of the line, so a match
+-// cannot run from an apostrophe in agent JSON across the quotes of the fields
+-// after it; one with no double quote matches as it always has.
+-func debugOutputPatterns() []secretPattern {
+-	return []secretPattern{{
+-		name:  "inspect_field",
+-		regex: regexp.MustCompile(`(?im)(?:^|[\s{,(])[A-Za-z0-9_$]*(?:token|secret|password|passwd|credential|api_?key)[A-Za-z0-9_$]*\s*:\s*(?:'([^'"\r\n]{8,})'|'([^'\r\n]{8,})'(?:\s*[,}\])+;]|[ \t]*\r?$)|"([^"\r\n]{8,})")`),
+-	}}
+-}

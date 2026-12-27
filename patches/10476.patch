@@ -1,0 +1,483 @@
+diff --git a/internal/cli/preflight_github.go b/internal/cli/preflight_github.go
+index 3e16414e9..45e687aa3 100644
+--- a/internal/cli/preflight_github.go
++++ b/internal/cli/preflight_github.go
+@@ -1,7 +1,6 @@
+ package cli
+ 
+ import (
+-	"errors"
+ 	"fmt"
+ 	"regexp"
+ 	"strings"
+@@ -42,10 +41,6 @@ var preflightGitHubRetryDelays = []time.Duration{
+ 	10 * time.Second,
+ }
+ 
+-// errPreflightGitHubDNS marks the connectivity check's DNS diagnosis. The
+-// run replaces its sandbox on it (shouldReplaceSandboxAfterPreflight).
+-var errPreflightGitHubDNS = errors.New("GitHub API unreachable from sandbox (DNS resolution failed)")
+-
+ // preflightGitHubSleep is the wait between retryable connectivity-check
+ // failures. Tests replace it to skip real delays and to record the waits.
+ var preflightGitHubSleep = time.Sleep
+@@ -83,9 +78,7 @@ type preflightGitHubResult struct {
+ // refused, DNS failure, etc.). Returns a nil error with Skipped=true when the
+ // check cannot run (no GH_TOKEN or no gh binary). Callers should treat a
+ // non-nil error as fatal — the agent will waste its entire timeout retrying
+-// doomed API calls — except the DNS diagnosis (errPreflightGitHubDNS),
+-// which a fresh sandbox can clear (shouldReplaceSandboxAfterPreflight).
+-// See #2143, #6855, #10474.
++// doomed API calls. See #2143, #6855.
+ // hooksEnabled is whether the run has sandbox hooks on; it decides how the
+ // probe's .env read treats a sandbox user that owns / (EnvDataLoad).
+ func checkSandboxGitHubConnectivity(sandboxName string, hooksEnabled bool, printer *ui.Printer) (*preflightGitHubResult, error) {
+@@ -159,19 +152,13 @@ func diagnosePreflightGitHubFailure(exitCode int, err error, output string) erro
+ 				"Check the OpenShell gateway network policy and proxy allowlist configuration",
+ 			output)
+ 	}
+-	// Auth and config failures take precedence over the DNS case, as in
+-	// isRetryablePreflightGitHubFailure: a 401 beside a DNS error is not
+-	// one a fresh sandbox clears, so it must not carry the DNS marker.
+-	if isPreflightAuthOrConfigFailure(output) {
+-		return fmt.Errorf("GitHub API connectivity check failed (exit %d):\n%s", exitCode, output)
+-	}
+ 	if strings.Contains(output, "Could not resolve host") || strings.Contains(output, "Name or service not known") ||
+ 		isPreflightGhDNSError(output) {
+ 		return fmt.Errorf(
+-			"%w:\n%s\n\n"+
++			"GitHub API unreachable from sandbox (DNS resolution failed):\n%s\n\n"+
+ 				"The sandbox cannot resolve the GitHub API host. "+
+ 				"Check DNS configuration and network policies",
+-			errPreflightGitHubDNS, output)
++			output)
+ 	}
+ 	if isPreflightConnectDenied(output) {
+ 		return fmt.Errorf(
+@@ -200,14 +187,6 @@ func diagnosePreflightGitHubFailure(exitCode int, err error, output string) erro
+ 	return fmt.Errorf("GitHub API connectivity check failed (exit %d):\n%s", exitCode, output)
+ }
+ 
+-// isPreflightAuthOrConfigFailure reports whether output shows an HTTP
+-// 401/404, a real auth or config problem that no retry or fresh sandbox
+-// clears.
+-func isPreflightAuthOrConfigFailure(output string) bool {
+-	return preflightAuth401Pattern.MatchString(output) || strings.Contains(output, "Unauthorized") ||
+-		preflightNotFound404Pattern.MatchString(output)
+-}
+-
+ // isRetryablePreflightGitHubFailure reports whether a failed connectivity
+ // check should be retried. HTTP 403 and network-level errors (connection
+ // refused, timeout, connection-level EOF, connection reset, gh's DNS
+@@ -222,7 +201,10 @@ func isRetryablePreflightGitHubFailure(exitCode int, err error, output string) b
+ 	}
+ 	// Auth/config failures take precedence even if the output also matches
+ 	// a retryable substring.
+-	if isPreflightAuthOrConfigFailure(combined) {
++	if preflightAuth401Pattern.MatchString(combined) || strings.Contains(combined, "Unauthorized") {
++		return false
++	}
++	if preflightNotFound404Pattern.MatchString(combined) {
+ 		return false
+ 	}
+ 	if strings.Contains(combined, "403") || strings.Contains(combined, "Forbidden") {
+diff --git a/internal/cli/preflight_github_replace.go b/internal/cli/preflight_github_replace.go
+deleted file mode 100644
+index d26663848..000000000
+--- a/internal/cli/preflight_github_replace.go
++++ /dev/null
+@@ -1,237 +0,0 @@
+-package cli
+-
+-import (
+-	"context"
+-	"errors"
+-	"fmt"
+-	"path/filepath"
+-	"strings"
+-	"sync"
+-	"sync/atomic"
+-	"time"
+-
+-	"github.com/fullsend-ai/fullsend/internal/sandbox"
+-	"github.com/fullsend-ai/fullsend/internal/ui"
+-)
+-
+-// preflightGitHubMaxSandboxReplacements limits how many times a run
+-// replaces its sandbox after the GitHub API connectivity check fails with
+-// the DNS diagnosis (errPreflightGitHubDNS). The check's own retries all
+-// run in the same sandbox. A DNS fault there can last as long as the
+-// sandbox does, while a fresh sandbox resolves the host. See #10474.
+-const preflightGitHubMaxSandboxReplacements = 2
+-
+-// replaceSandboxCreateFn creates the replacement sandbox
+-// (sandbox.CreateWithRetry). Tests replace it to run without a gateway.
+-var replaceSandboxCreateFn = sandbox.CreateWithRetry
+-
+-// shouldReplaceSandboxAfterPreflight reports whether a failed connectivity
+-// check should run again on a fresh sandbox. Only the DNS diagnosis
+-// qualifies: auth and config failures (HTTP 401/404) and the proxy
+-// allowlist 403 fail the same way on any sandbox. replacements is how many
+-// times the run has already replaced its sandbox. --keep-sandbox (keep)
+-// never replaces, because the failed sandbox is kept for inspection.
+-func shouldReplaceSandboxAfterPreflight(err error, replacements int, keep bool) bool {
+-	return err != nil && !keep &&
+-		replacements < preflightGitHubMaxSandboxReplacements &&
+-		errors.Is(err, errPreflightGitHubDNS)
+-}
+-
+-// preflightGitHubFailure is the run's error for a connectivity check that
+-// failed for good. It names how many sandboxes were replaced first, so the
+-// log shows that the fault was not limited to one sandbox.
+-func preflightGitHubFailure(err error, replacements int) error {
+-	if replacements > 0 {
+-		return fmt.Errorf("pre-flight connectivity check (after %d sandbox replacement(s)): %w", replacements, err)
+-	}
+-	return fmt.Errorf("pre-flight connectivity check: %w", err)
+-}
+-
+-// preflightReplacementFailure is the run's error when replacement n could
+-// not be made. It keeps the diagnosis that started the replacement but
+-// not its marker text (errPreflightGitHubDNS): the behaviour suite reads
+-// that text as the terminal DNS failure, and a run that also failed to
+-// replace its sandbox is a failure joined with another error, which stays
+-// a scenario failure (docs/guides/dev/behaviour-testing.md).
+-func preflightReplacementFailure(preflightErr error, n int, replaceErr error) error {
+-	cause := strings.ReplaceAll(preflightGitHubFailure(preflightErr, n-1).Error(),
+-		errPreflightGitHubDNS.Error(), "GitHub API unreachable from sandbox (cannot resolve the API host)")
+-	return fmt.Errorf("%s (replacing the sandbox failed: %v)", cause, replaceErr)
+-}
+-
+-// sandboxReplacement is what replaceRunSandbox needs from the run.
+-type sandboxReplacement struct {
+-	// create creates the sandbox again under the same name.
+-	create func() error
+-	// reseed writes the credential files a fresh sandbox lacks and marks
+-	// their handles up again. It runs with refreshLocks held, so it must
+-	// not take them itself. Nil when there are none.
+-	reseed func() error
+-	// upFlags are the sandboxUp flags of credential handles whose
+-	// refreshers re-seed the sandbox. They are cleared while the sandbox
+-	// is gone and set again once it is recreated.
+-	upFlags []*atomic.Bool
+-	// reseedFlags are cleared while the sandbox is gone. reseed sets them
+-	// again.
+-	reseedFlags []*atomic.Bool
+-	// refreshLocks are the locks the refreshers hold from their readiness
+-	// check to the end of their hand-off. The replacement holds them while
+-	// it deletes and creates the sandbox, so it waits for a refresh that is
+-	// still reading the old sandbox and holds off new ones until the new
+-	// sandbox is up. They are held through reseed, so a rotation cannot
+-	// slip in between the new sandbox and its token file and leave the file
+-	// one generation behind the provider.
+-	refreshLocks []*sync.Mutex
+-}
+-
+-// lockRefresh takes mu, if any, and returns the function that releases it.
+-func lockRefresh(mu *sync.Mutex) func() {
+-	if mu == nil {
+-		return func() {}
+-	}
+-	mu.Lock()
+-	return mu.Unlock
+-}
+-
+-// newRunSandboxReplacement builds the replacement for runAgent's sandbox.
+-// It is created with the same name, providers, image and policy as the
+-// first one, so the credential egress checks that sandbox passed still
+-// hold. Only the Jira token file has to be seeded again. The OpenAI
+-// credential file is written at agent launch, after the replacement.
+-func newRunSandboxReplacement(ctx context.Context, sandboxName string, providers []string, image, policy string, readyTimeout time.Duration,
+-	openAI []openAIProviderHandle, gateway []gatewayProviderHandle, jira []jiraProviderHandle, printer *ui.Printer) sandboxReplacement {
+-	up, reseed := sandboxCredentialFlags(openAI, gateway, jira)
+-	r := sandboxReplacement{
+-		create: func() error {
+-			return replaceSandboxCreateFn(sandboxName, providers, image, policy, sandbox.DefaultMaxCreateAttempts, readyTimeout, false)
+-		},
+-		upFlags:      up,
+-		reseedFlags:  reseed,
+-		refreshLocks: sandboxRefreshLocks(openAI, gateway, jira),
+-	}
+-	if len(jira) > 0 {
+-		r.reseed = func() error {
+-			for _, jh := range jira {
+-				if err := seedJiraAndMarkReadyLocked(ctx, jh, printer); err != nil {
+-					return fmt.Errorf("seeding the sandbox's Jira token file: %w", err)
+-				}
+-			}
+-			return nil
+-		}
+-	}
+-	return r
+-}
+-
+-// replaceRunSandbox deletes a sandbox whose connectivity check failed with
+-// the DNS diagnosis and creates it again under the same name. The run's
+-// cleanup defer, download directory and fetch service all use that name.
+-// n is the number of this replacement, from 1. The caller then repeats the
+-// sandbox setup on the new sandbox. The failed sandbox's OpenShell logs go
+-// to runDir/replaced-sandbox-<n>, so the run's own log collection does not
+-// overwrite them.
+-func replaceRunSandbox(sandboxName, runDir string, n int, r sandboxReplacement, printer *ui.Printer) error {
+-	// The wording must not contain errPreflightGitHubDNS's text: the
+-	// behaviour suite reads that text in a failed run's log as the
+-	// terminal DNS failure (sandboxDNSPreflightMarker), and a recovered
+-	// run is not one.
+-	printer.StepWarn(fmt.Sprintf("sandbox cannot look up the GitHub API host, replacing the sandbox (%d/%d)",
+-		n, preflightGitHubMaxSandboxReplacements))
+-	// Wait for in-flight credential refreshes: one that already saw the
+-	// sandbox up can still be polling it, and a read of a deleted sandbox
+-	// would stop its refresher for good (#10474).
+-	unlock := lockAllRefreshes(r.refreshLocks)
+-	err := func() error {
+-		defer unlock()
+-		for _, f := range r.upFlags {
+-			f.Store(false)
+-		}
+-		for _, f := range r.reseedFlags {
+-			f.Store(false)
+-		}
+-		logsDir := ""
+-		if runDir != "" {
+-			logsDir = filepath.Join(runDir, fmt.Sprintf("replaced-sandbox-%d", n))
+-		}
+-		collectOpenshellLogsFn(sandboxName, logsDir, printer)
+-		if err := deleteSandboxFn(sandboxName); err != nil {
+-			return fmt.Errorf("deleting the sandbox: %w", err)
+-		}
+-		printer.StepStart("Recreating sandbox: " + sandboxName)
+-		if err := r.create(); err != nil {
+-			return fmt.Errorf("recreating the sandbox: %w", err)
+-		}
+-		for _, f := range r.upFlags {
+-			f.Store(true)
+-		}
+-		if r.reseed != nil {
+-			return r.reseed()
+-		}
+-		return nil
+-	}()
+-	if err != nil {
+-		return err
+-	}
+-	printer.StepDone("Sandbox recreated")
+-	return nil
+-}
+-
+-// sandboxRefreshLocks collects the locks of the credential refreshers: the
+-// refresh lock of each OpenAI and gateway handle, and the rotation lock of
+-// each Jira handle.
+-func sandboxRefreshLocks(openAI []openAIProviderHandle, gateway []gatewayProviderHandle, jira []jiraProviderHandle) []*sync.Mutex {
+-	var locks []*sync.Mutex
+-	for _, h := range openAI {
+-		if h.refreshMu != nil {
+-			locks = append(locks, h.refreshMu)
+-		}
+-	}
+-	for _, h := range gateway {
+-		if h.refreshMu != nil {
+-			locks = append(locks, h.refreshMu)
+-		}
+-	}
+-	for _, h := range jira {
+-		if h.state != nil {
+-			locks = append(locks, &h.state.rotateMu)
+-		}
+-	}
+-	return locks
+-}
+-
+-// lockAllRefreshes takes every lock in order and returns the function that
+-// releases them. Each refresher holds only its own lock, so the fixed order
+-// cannot deadlock.
+-func lockAllRefreshes(locks []*sync.Mutex) func() {
+-	for _, mu := range locks {
+-		mu.Lock()
+-	}
+-	return func() {
+-		for _, mu := range locks {
+-			mu.Unlock()
+-		}
+-	}
+-}
+-
+-// sandboxCredentialFlags collects the sandboxUp flags replaceRunSandbox
+-// clears while the sandbox is gone. The OpenAI and gateway flags are set
+-// again once the sandbox is recreated, as after the first create. The
+-// Jira flags are set again by the re-seed of their token files
+-// (seedJiraAndMarkReadyLocked).
+-func sandboxCredentialFlags(openAI []openAIProviderHandle, gateway []gatewayProviderHandle, jira []jiraProviderHandle) (up, reseed []*atomic.Bool) {
+-	for _, h := range openAI {
+-		if h.sandboxUp != nil {
+-			up = append(up, h.sandboxUp)
+-		}
+-	}
+-	for _, h := range gateway {
+-		if h.sandboxUp != nil {
+-			up = append(up, h.sandboxUp)
+-		}
+-	}
+-	for _, h := range jira {
+-		if h.sandboxUp != nil {
+-			reseed = append(reseed, h.sandboxUp)
+-		}
+-	}
+-	return up, reseed
+-}
+diff --git a/internal/cli/run.go b/internal/cli/run.go
+index 13e2898b4..ebb53a56d 100644
+--- a/internal/cli/run.go
++++ b/internal/cli/run.go
+@@ -2930,14 +2930,7 @@ func runAgent(ctx context.Context, agentName, fullsendDir, outputBase, targetRep
+ 		}
+ 	}
+ 
+-	// sandboxReplacements counts the sandboxes replaced after a GitHub API
+-	// pre-flight DNS failure (step 9b-2). Each replacement jumps back to
+-	// bootstrapSandbox, so steps 7 to 9b-2 run again on the new sandbox.
+-	// Nothing in those steps registers a defer.
+-	sandboxReplacements := 0
+-
+ 	// 7. Bootstrap sandbox.
+-bootstrapSandbox:
+ 	bootstrapStart := time.Now()
+ 	printer.StepStart("Bootstrapping sandbox")
+ 	// Resolve the forge egress entry for the sandbox SSRF allowlist.
+@@ -3183,23 +3176,9 @@ bootstrapSandbox:
+ 		preflightStart := time.Now()
+ 		printer.StepStart("Checking GitHub API connectivity from sandbox")
+ 		result, connectErr := checkSandboxGitHubConnectivity(sandboxName, h.SecurityEnabled(), printer)
+-		if shouldReplaceSandboxAfterPreflight(connectErr, sandboxReplacements, keepSandbox) {
+-			// A DNS fault can last as long as the sandbox does. Replace it
+-			// and repeat the setup from step 7 (#10474). The credential
+-			// egress checks after step 4a still hold for the replacement
+-			// (see newRunSandboxReplacement).
+-			sandboxReplacements++
+-			r := newRunSandboxReplacement(ctx, sandboxName, allProviderNames, h.Image, h.Policy, readyTimeout,
+-				openAIHandles, gatewayHandles, jiraHandles, printer)
+-			if err := replaceRunSandbox(sandboxName, runDir, sandboxReplacements, r, printer); err != nil {
+-				printer.StepFail("Failed to replace the sandbox")
+-				return preflightReplacementFailure(connectErr, sandboxReplacements, err)
+-			}
+-			goto bootstrapSandbox
+-		}
+ 		if connectErr != nil {
+ 			printer.StepFail("GitHub API unreachable from sandbox")
+-			return preflightGitHubFailure(connectErr, sandboxReplacements)
++			return fmt.Errorf("pre-flight connectivity check: %w", connectErr)
+ 		}
+ 		if result.Skipped {
+ 			printer.StepInfo("GitHub API check skipped: " + result.SkipReason)
+diff --git a/internal/cli/run_gateway_route.go b/internal/cli/run_gateway_route.go
+index bbec04f72..cc29621b2 100644
+--- a/internal/cli/run_gateway_route.go
++++ b/internal/cli/run_gateway_route.go
+@@ -216,12 +216,6 @@ type gatewayProviderHandle struct {
+ 	// sandboxUp is set once the sandbox is Ready: from then a refresh also
+ 	// re-seeds the runtime's token file.
+ 	sandboxUp *atomic.Bool
+-	// refreshMu is held for the whole of a refresh (refreshGatewayProvider)
+-	// and of a retried hand-off, from the readiness check to the end of the
+-	// hand-off. A sandbox replacement takes it before deleting the sandbox,
+-	// so nothing is still reading the old sandbox when it goes (#10474).
+-	// Nil in tests that build a handle by hand.
+-	refreshMu *sync.Mutex
+ 	// state is the refresher's progress, shared across restarts.
+ 	state *gatewayRefreshState
+ }
+@@ -270,7 +264,6 @@ func startGatewayRoute(ctx context.Context, plan *gatewayRoutePlan, sandboxName
+ 		expiresAt:   a.ExpiresAt,
+ 		runDeadline: runDeadline,
+ 		sandboxUp:   &atomic.Bool{},
+-		refreshMu:   &sync.Mutex{},
+ 		state:       &gatewayRefreshState{issuedAt: a.IssuedAt, expiresAt: a.ExpiresAt, heldExpiresAt: a.ExpiresAt},
+ 	}, nil
+ }
+@@ -367,7 +360,6 @@ func startGatewayAPIKeyRoute(ctx context.Context, plan *gatewayRoutePlan, sandbo
+ 		apiKey:    true,
+ 		expiresAt: expiresAt,
+ 		sandboxUp: &atomic.Bool{},
+-		refreshMu: &sync.Mutex{},
+ 		state:     &gatewayRefreshState{expiresAt: expiresAt, heldExpiresAt: expiresAt},
+ 	}, nil
+ }
+@@ -564,9 +556,6 @@ func handOffGateway(ctx context.Context, h gatewayProviderHandle, previous strin
+ // a *gatewayBaselineError; a failed hand-off returns the new iat and exp
+ // with a *gatewayReseedError and the placeholder the agent still holds.
+ func refreshGatewayProvider(ctx context.Context, h gatewayProviderHandle, placeholder string, printer *ui.Printer) (time.Time, time.Time, string, error) {
+-	// A sandbox replacement waits for this refresh to finish, and a refresh
+-	// that starts during one waits for the new sandbox.
+-	defer lockRefresh(h.refreshMu)()
+ 	reseed := h.sandboxReady()
+ 	if reseed && placeholder == "" {
+ 		baseCtx, cancel := context.WithTimeout(ctx, gatewayFetchTimeout)
+@@ -641,16 +630,13 @@ func runGatewayRefresh(ctx context.Context, h gatewayProviderHandle, printer *ui
+ 			// settle cannot hold the rotation past the provider's exp. A
+ 			// host that slept through the wait may already be past it:
+ 			// go round and rotate.
+-			unlock := lockRefresh(h.refreshMu)
+ 			retryFor := refreshAt.Sub(wallNowFn())
+ 			if retryFor <= 0 {
+-				unlock()
+ 				continue
+ 			}
+ 			retryCtx, cancel := context.WithTimeout(ctx, retryFor)
+ 			held, err := handOffGateway(retryCtx, h, st.placeholder, printer)
+ 			cancel()
+-			unlock()
+ 			if err != nil {
+ 				if ctx.Err() != nil {
+ 					return
+diff --git a/internal/cli/run_jira.go b/internal/cli/run_jira.go
+index 01d6e0044..0c1f4d9f4 100644
+--- a/internal/cli/run_jira.go
++++ b/internal/cli/run_jira.go
+@@ -595,13 +595,6 @@ func seedJiraTokenFile(ctx context.Context, h jiraProviderHandle, printer *ui.Pr
+ func seedJiraAndMarkReady(ctx context.Context, h jiraProviderHandle, printer *ui.Printer) error {
+ 	h.state.rotateMu.Lock()
+ 	defer h.state.rotateMu.Unlock()
+-	return seedJiraAndMarkReadyLocked(ctx, h, printer)
+-}
+-
+-// seedJiraAndMarkReadyLocked is seedJiraAndMarkReady for a caller that
+-// already holds the handle's rotation lock (the sandbox replacement,
+-// which keeps it from the delete through the re-seed).
+-func seedJiraAndMarkReadyLocked(ctx context.Context, h jiraProviderHandle, printer *ui.Printer) error {
+ 	if err := seedJiraTokenFileFn(ctx, h, printer); err != nil {
+ 		return err
+ 	}
+diff --git a/internal/cli/run_openai.go b/internal/cli/run_openai.go
+index dfee097b1..08a3c00e2 100644
+--- a/internal/cli/run_openai.go
++++ b/internal/cli/run_openai.go
+@@ -130,12 +130,6 @@ type openAIProviderHandle struct {
+ 	// launch seed will pick up the current placeholder); after it a refresh
+ 	// must also re-seed the runtime's credential file.
+ 	sandboxUp *atomic.Bool
+-	// refreshMu is held for the whole of a refresh (refreshOpenAIProvider),
+-	// from its readiness check to the end of its hand-off. A sandbox
+-	// replacement takes it before deleting the sandbox, so no refresh is
+-	// still reading the old sandbox when it goes (#10474). Nil in tests
+-	// that build a handle by hand.
+-	refreshMu *sync.Mutex
+ 	// authFile is that credential file inside the sandbox
+ 	// (runtime.OpenAICredentialSeeder.OpenAIAuthFile), checked after a
+ 	// re-seed.
+@@ -988,7 +982,6 @@ func ensureOpenAIProvider(ctx context.Context, pd harness.ProviderDef, sandboxNa
+ 		authSeed:   authSeed,
+ 		ids:        ids,
+ 		sandboxUp:  &atomic.Bool{},
+-		refreshMu:  &sync.Mutex{},
+ 		authFile:   authFile,
+ 		unrecorded: &seedGenerations{},
+ 		name:       name, keys: keys, source: cred.source, expiresAt: cred.expiresAt}, nil
+@@ -1072,9 +1065,6 @@ func openAIRefreshRoundDelay(failedRounds int) time.Duration {
+ // through the credential file its backend named. It returns the new expiry
+ // and the placeholder the agent now holds.
+ func refreshOpenAIProvider(ctx context.Context, h openAIProviderHandle, placeholder string, budget time.Duration, printer *ui.Printer) (time.Time, string, error) {
+-	// A sandbox replacement waits for this refresh to finish, and a refresh
+-	// that starts during one waits for the new sandbox.
+-	defer lockRefresh(h.refreshMu)()
+ 	// The exchange and the provider update are bounded by what is left of
+ 	// the credential being renewed; the re-seed is not, because it waits
+ 	// for the sandbox to observe the new generation (~20 s measured, up to

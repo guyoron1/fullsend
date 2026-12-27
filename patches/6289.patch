@@ -1,0 +1,97 @@
+diff --git a/internal/harness/compose.go b/internal/harness/compose.go
+index d53f01257..b2c7d2978 100644
+--- a/internal/harness/compose.go
++++ b/internal/harness/compose.go
+@@ -1388,8 +1388,10 @@ func resolveBaseScripts(ctx context.Context, base *Harness, baseURL string, allo
+ 		deps = append(deps, dep)
+ 	}
+ 
+-	if fc := base.Forge[opts.ForgePlatform]; fc != nil {
+-		platform := opts.ForgePlatform
++	for platform, fc := range base.Forge {
++		if fc == nil {
++			continue
++		}
+ 		forgeScripts := []struct {
+ 			name string
+ 			ptr  *string
+@@ -1601,8 +1603,10 @@ func resolveBaseResources(ctx context.Context, base *Harness, baseURL string, al
+ 	// Forge-specific skills: same fetch treatment as top-level skills.
+ 	// resolveBaseScripts already handles forge scripts and forge policy;
+ 	// skills are directories (fetched via fetchBaseSkill) and belong here.
+-	if fc := base.Forge[opts.ForgePlatform]; fc != nil {
+-		platform := opts.ForgePlatform
++	for platform, fc := range base.Forge {
++		if fc == nil {
++			continue
++		}
+ 		for i, skill := range fc.Skills {
+ 			if skill.Source != "" && !IsURL(skill.Source) && !isFullsendCachePath(skill.Source, opts.WorkspaceRoot) {
+ 				fieldName := fmt.Sprintf("forge.%s.skills[%d]", platform, i)
+@@ -1713,8 +1717,10 @@ func resolveBaseHostFiles(ctx context.Context, base *Harness, baseURL string, al
+ 	// Forge-specific host_files: same fetch treatment as top-level
+ 	// host_files. Entries with ${VAR} expansion are left unchanged
+ 	// (resolved at bootstrap time on the host).
+-	if fc := base.Forge[opts.ForgePlatform]; fc != nil {
+-		platform := opts.ForgePlatform
++	for platform, fc := range base.Forge {
++		if fc == nil {
++			continue
++		}
+ 		for i := range fc.HostFiles {
+ 			src := fc.HostFiles[i].Src
+ 			if src == "" || strings.Contains(src, "${") || IsURL(src) || isFullsendCachePath(src, opts.WorkspaceRoot) {
+@@ -1766,8 +1772,11 @@ func resolveBaseHostFiles(ctx context.Context, base *Harness, baseURL string, al
+ func resolveBaseProfiles(ctx context.Context, base *Harness, baseURL string, allowlist []string, opts ComposeOpts) ([]Dependency, error) {
+ 	hasTopLevel := base.OpenShell != nil && len(base.OpenShell.Profiles) > 0
+ 	hasForge := false
+-	if fc := base.Forge[opts.ForgePlatform]; fc != nil && fc.OpenShell != nil && len(fc.OpenShell.Profiles) > 0 {
+-		hasForge = true
++	for _, fc := range base.Forge {
++		if fc != nil && fc.OpenShell != nil && len(fc.OpenShell.Profiles) > 0 {
++			hasForge = true
++			break
++		}
+ 	}
+ 	hasOverlay := false
+ 	for _, oe := range base.Overlays {
+@@ -1806,8 +1815,10 @@ func resolveBaseProfiles(ctx context.Context, base *Harness, baseURL string, all
+ 	}
+ 
+ 	// Forge-specific profiles: same fetch treatment as top-level profiles.
+-	if fc := base.Forge[opts.ForgePlatform]; fc != nil && fc.OpenShell != nil {
+-		platform := opts.ForgePlatform
++	for platform, fc := range base.Forge {
++		if fc == nil || fc.OpenShell == nil {
++			continue
++		}
+ 		for i, p := range fc.OpenShell.Profiles {
+ 			if p == "" || IsURL(p) || isFullsendCachePath(p, opts.WorkspaceRoot) {
+ 				continue
+@@ -1859,8 +1870,11 @@ func resolveBaseProfiles(ctx context.Context, base *Harness, baseURL string, all
+ func resolveBaseProviders(ctx context.Context, base *Harness, baseURL string, allowlist []string, opts ComposeOpts) ([]Dependency, error) {
+ 	hasTopLevel := len(base.Providers) > 0
+ 	hasForge := false
+-	if fc := base.Forge[opts.ForgePlatform]; fc != nil && len(fc.Providers) > 0 {
+-		hasForge = true
++	for _, fc := range base.Forge {
++		if fc != nil && len(fc.Providers) > 0 {
++			hasForge = true
++			break
++		}
+ 	}
+ 	hasOverlay := false
+ 	for _, oe := range base.Overlays {
+@@ -1900,8 +1914,10 @@ func resolveBaseProviders(ctx context.Context, base *Harness, baseURL string, al
+ 	}
+ 
+ 	// Forge-specific providers: same fetch treatment as top-level providers.
+-	if fc := base.Forge[opts.ForgePlatform]; fc != nil {
+-		platform := opts.ForgePlatform
++	for platform, fc := range base.Forge {
++		if fc == nil {
++			continue
++		}
+ 		for i, p := range fc.Providers {
+ 			if p == "" || IsURL(p) || isFullsendCachePath(p, opts.WorkspaceRoot) {
+ 				continue

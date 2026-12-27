@@ -1,0 +1,133 @@
+diff --git a/internal/dispatch/cf/workersrc/src/index.test.ts b/internal/dispatch/cf/workersrc/src/index.test.ts
+index cc37db375..ab1269fa8 100644
+--- a/internal/dispatch/cf/workersrc/src/index.test.ts
++++ b/internal/dispatch/cf/workersrc/src/index.test.ts
+@@ -32,19 +32,12 @@ describe("mint worker bridge smoke", () => {
+ 
+     const body = await resp.text();
+     expect(body).toContain("ok");
+-    // The Go handler's header must survive the Worker's header mapping.
+-    expect(resp.headers.get("strict-transport-security")).toBe(
+-      "max-age=31536000",
+-    );
+   });
+ 
+   it("returns 404 for unknown paths", async () => {
+     const resp = await exports.default.fetch("https://worker.test/nonexistent");
+     // Go's ServeHTTP routes this; unmatched paths return 404.
+     expect(resp.status).toBe(404);
+-    expect(resp.headers.get("strict-transport-security")).toBe(
+-      "max-age=31536000",
+-    );
+   });
+ 
+   it("returns 405 for non-POST on /v1/token", async () => {
+@@ -72,10 +65,6 @@ describe("mint worker rate limiting", () => {
+     const res = await worker.fetch(req, limitedEnv, ctx);
+     await waitOnExecutionContext(ctx);
+     expect(res.status).toBe(429);
+-    // Worker-generated error responses carry HSTS too.
+-    expect(res.headers.get("strict-transport-security")).toBe(
+-      "max-age=31536000",
+-    );
+     const body = (await res.json()) as { error?: string };
+     expect(body.error).toBe("rate_limited");
+   });
+@@ -140,9 +129,6 @@ describe("mint worker rate limiting", () => {
+     const res = await worker.fetch(req, env as Env, ctx);
+     await waitOnExecutionContext(ctx);
+     expect(res.status).toBe(400);
+-    expect(res.headers.get("strict-transport-security")).toBe(
+-      "max-age=31536000",
+-    );
+   });
+ 
+   it("returns 429 rate_limited when the limiter denies the POST / token alias", async () => {
+diff --git a/internal/dispatch/cf/workersrc/src/index.ts b/internal/dispatch/cf/workersrc/src/index.ts
+index 689013376..398f13849 100644
+--- a/internal/dispatch/cf/workersrc/src/index.ts
++++ b/internal/dispatch/cf/workersrc/src/index.ts
+@@ -723,15 +723,6 @@ function canonicalRoutePath(pathname: string): string | null {
+   }
+ }
+ 
+-/**
+- * Strict-Transport-Security value for responses the Worker writes itself.
+- * Responses from the Go handler already carry it (hstsHeaderValue in
+- * internal/mintcore/handler.go); keep the two in sync. No
+- * includeSubDomains or preload, so the policy stays scoped to the mint's
+- * own hostname.
+- */
+-const HSTS_HEADER_VALUE = "max-age=31536000";
+-
+ /**
+  * Return a JSON error response.
+  */
+@@ -741,7 +732,6 @@ function errorResponse(status: number, message: string): Response {
+     headers: {
+       "content-type": "application/json",
+       "cache-control": "no-store",
+-      "strict-transport-security": HSTS_HEADER_VALUE,
+     },
+   });
+ }
+diff --git a/internal/dispatch/gcf/mintsrc/mintcore/handler.go.embed b/internal/dispatch/gcf/mintsrc/mintcore/handler.go.embed
+index b9514a897..85ed37ba4 100644
+--- a/internal/dispatch/gcf/mintsrc/mintcore/handler.go.embed
++++ b/internal/dispatch/gcf/mintsrc/mintcore/handler.go.embed
+@@ -19,15 +19,6 @@ const maxRepos = 500
+ 
+ const defaultForeignCacheTTL = 60 * time.Second
+ 
+-// hstsHeaderValue is the Strict-Transport-Security value set on every
+-// mint response: one year, scoped to the mint's own hostname. It omits
+-// includeSubDomains and preload on purpose, so it never affects sibling
+-// hostnames such as the public website. Browsers ignore the header on
+-// plain-HTTP responses (RFC 6797 §8.1), so setting it unconditionally is
+-// safe for load sites served without TLS. Keep it in sync with
+-// HSTS_HEADER_VALUE in internal/dispatch/cf/workersrc/src/index.ts.
+-const hstsHeaderValue = "max-age=31536000"
+-
+ type foreignCacheEntry struct {
+ 	allowlist []string
+ 	fetchedAt time.Time
+@@ -222,9 +213,6 @@ func (h *Handler) SetTracer(t *Tracer) {
+ 
+ // ServeHTTP handles incoming token mint requests.
+ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+-	// Set before routing so success, error and health responses all
+-	// carry it.
+-	w.Header().Set("Strict-Transport-Security", hstsHeaderValue)
+ 	if r.Method == http.MethodGet && r.URL.Path == "/health" {
+ 		h.handleHealth(w)
+ 		return
+diff --git a/internal/mintcore/handler.go b/internal/mintcore/handler.go
+index b9514a897..85ed37ba4 100644
+--- a/internal/mintcore/handler.go
++++ b/internal/mintcore/handler.go
+@@ -19,15 +19,6 @@ const maxRepos = 500
+ 
+ const defaultForeignCacheTTL = 60 * time.Second
+ 
+-// hstsHeaderValue is the Strict-Transport-Security value set on every
+-// mint response: one year, scoped to the mint's own hostname. It omits
+-// includeSubDomains and preload on purpose, so it never affects sibling
+-// hostnames such as the public website. Browsers ignore the header on
+-// plain-HTTP responses (RFC 6797 §8.1), so setting it unconditionally is
+-// safe for load sites served without TLS. Keep it in sync with
+-// HSTS_HEADER_VALUE in internal/dispatch/cf/workersrc/src/index.ts.
+-const hstsHeaderValue = "max-age=31536000"
+-
+ type foreignCacheEntry struct {
+ 	allowlist []string
+ 	fetchedAt time.Time
+@@ -222,9 +213,6 @@ func (h *Handler) SetTracer(t *Tracer) {
+ 
+ // ServeHTTP handles incoming token mint requests.
+ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+-	// Set before routing so success, error and health responses all
+-	// carry it.
+-	w.Header().Set("Strict-Transport-Security", hstsHeaderValue)
+ 	if r.Method == http.MethodGet && r.URL.Path == "/health" {
+ 		h.handleHealth(w)
+ 		return

@@ -1,0 +1,457 @@
+diff --git a/.github/workflows/reusable-dispatch.yml b/.github/workflows/reusable-dispatch.yml
+index 0e3d5e984..baa2af085 100644
+--- a/.github/workflows/reusable-dispatch.yml
++++ b/.github/workflows/reusable-dispatch.yml
+@@ -1873,7 +1873,6 @@ jobs:
+           jira-client-secret: ${{ fromJSON(needs.route.outputs.event_payload)._normalized_event.source.system == 'jira' && secrets.FULLSEND_JIRA_CLIENT_SECRET || '' }}
+           runner_secrets: ${{ secrets.FULLSEND_GITHUB_RUNNER_SECRETS }}
+           fullsend-dir: .fullsend
+-          check-default-branch-kill-switch: 'true'
+           version: ${{ inputs.fullsend_version || (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}
+           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+           status-repo: ${{ github.repository }}
+@@ -2049,7 +2048,6 @@ jobs:
+           jira-client-secret: ${{ fromJSON(needs.route.outputs.event_payload)._normalized_event.source.system == 'jira' && secrets.FULLSEND_JIRA_CLIENT_SECRET || '' }}
+           runner_secrets: ${{ secrets.FULLSEND_GITHUB_RUNNER_SECRETS }}
+           fullsend-dir: .fullsend
+-          check-default-branch-kill-switch: 'true'
+           version: ${{ inputs.fullsend_version || (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}
+           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+           status-repo: ${{ github.repository }}
+@@ -2361,7 +2359,6 @@ jobs:
+           jira-client-secret: ${{ fromJSON(needs.route.outputs.event_payload)._normalized_event.source.system == 'jira' && secrets.FULLSEND_JIRA_CLIENT_SECRET || '' }}
+           runner_secrets: ${{ secrets.FULLSEND_GITHUB_RUNNER_SECRETS }}
+           fullsend-dir: .fullsend
+-          check-default-branch-kill-switch: 'true'
+           version: ${{ inputs.fullsend_version || (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}
+           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+           status-repo: ${{ github.repository }}
+@@ -2670,7 +2667,6 @@ jobs:
+           jira-client-secret: ${{ fromJSON(needs.route.outputs.event_payload)._normalized_event.source.system == 'jira' && secrets.FULLSEND_JIRA_CLIENT_SECRET || '' }}
+           runner_secrets: ${{ secrets.FULLSEND_GITHUB_RUNNER_SECRETS }}
+           fullsend-dir: .fullsend
+-          check-default-branch-kill-switch: 'true'
+           version: ${{ inputs.fullsend_version || (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}
+           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+           status-repo: ${{ github.repository }}
+@@ -2855,7 +2851,6 @@ jobs:
+           jira-client-secret: ${{ secrets.FULLSEND_JIRA_CLIENT_SECRET }}
+           runner_secrets: ${{ secrets.FULLSEND_GITHUB_RUNNER_SECRETS }}
+           fullsend-dir: .fullsend
+-          check-default-branch-kill-switch: 'true'
+           version: ${{ inputs.fullsend_version || (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}
+           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+           status-repo: ${{ github.repository }}
+@@ -2990,7 +2985,6 @@ jobs:
+           jira-client-secret: ${{ fromJSON(needs.route.outputs.event_payload)._normalized_event.source.system == 'jira' && secrets.FULLSEND_JIRA_CLIENT_SECRET || '' }}
+           runner_secrets: ${{ secrets.FULLSEND_GITHUB_RUNNER_SECRETS }}
+           fullsend-dir: .fullsend
+-          check-default-branch-kill-switch: 'true'
+           version: ${{ inputs.fullsend_version || (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}
+           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+           status-repo: ${{ github.repository }}
+@@ -3501,7 +3495,6 @@ jobs:
+           runner_secrets: ${{ secrets.FULLSEND_GITHUB_RUNNER_SECRETS }}
+           version: ${{ inputs.fullsend_version || (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}
+           fullsend-dir: .fullsend
+-          check-default-branch-kill-switch: 'true'
+           github_token: ${{ github.token }}
+           failure-token: ${{ steps.app-token.outputs.token || github.token }}
+           run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+diff --git a/.github/workflows/reusable-prioritize.yml b/.github/workflows/reusable-prioritize.yml
+index e5f4a4aca..d4ad1cf1e 100644
+--- a/.github/workflows/reusable-prioritize.yml
++++ b/.github/workflows/reusable-prioritize.yml
+@@ -214,7 +214,6 @@ jobs:
+           runner_secrets: ${{ secrets.FULLSEND_GITHUB_RUNNER_SECRETS }}
+           version: ${{ inputs.fullsend_version || (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}
+           fullsend-dir: .fullsend
+-          check-default-branch-kill-switch: 'true'
+           github_token: ${{ github.token }}
+           failure-token: ${{ steps.app-token.outputs.token || github.token }}
+           mint-url: ${{ inputs.mint_url }}
+diff --git a/action.yml b/action.yml
+index f912b5f76..ea9d0eb7d 100644
+--- a/action.yml
++++ b/action.yml
+@@ -25,13 +25,6 @@ inputs:
+   fullsend-dir:
+     description: Path to fullsend config directory (default GITHUB_WORKSPACE).
+     default: ""
+-  check-default-branch-kill-switch:
+-    description: >-
+-      Also stop when kill_switch is on in .fullsend/ on the default branch of
+-      the workflow's repository (github_token needs contents read). A failed
+-      read stops the run too. Takes 'true' or 'false' (empty means 'false');
+-      any other value fails the step.
+-    default: 'false'
+   target-repo:
+     description: Path to target repo checkout (default GITHUB_WORKSPACE/target-repo).
+     default: ""
+@@ -701,7 +694,6 @@ runs:
+         FULLSEND_JIRA_EMAIL_INPUT: ${{ inputs.jira-email }}
+         FULLSEND_JIRA_CLIENT_ID: ${{ inputs.jira-client-id }}
+         FULLSEND_JIRA_CLIENT_SECRET: ${{ inputs.jira-client-secret }}
+-        FULLSEND_CHECK_DEFAULT_BRANCH_KILL_SWITCH_INPUT: ${{ inputs.check-default-branch-kill-switch }}
+       run: |
+         set -euo pipefail
+         if [[ -z "${FULLSEND_JIRA_TOKEN}" ]]; then
+@@ -742,25 +734,13 @@ runs:
+         if [[ -n "${MINT_URL}" ]]; then
+           MINT_FLAGS+=(--mint-url "${MINT_URL}")
+         fi
+-        # Any other value fails the step, so a typo cannot turn the read off.
+-        KILL_SWITCH_FLAGS=()
+-        case "${FULLSEND_CHECK_DEFAULT_BRANCH_KILL_SWITCH_INPUT:-}" in
+-          true) KILL_SWITCH_FLAGS+=(--check-default-branch-kill-switch) ;;
+-          false | "") ;;
+-          *)
+-            echo "::error::check-default-branch-kill-switch must be 'true' or 'false'"
+-            exit 1
+-            ;;
+-        esac
+-        unset FULLSEND_CHECK_DEFAULT_BRANCH_KILL_SWITCH_INPUT
+         # Replace this shell so Actions cancellation signals reach the CLI.
+         exec fullsend run "${AGENT}" \
+           --fullsend-dir "${FULLSEND_DIR}" \
+           --output-dir "${GITHUB_WORKSPACE}/output" \
+           --target-repo "${TARGET_REPO}" \
+           "${STATUS_FLAGS[@]+"${STATUS_FLAGS[@]}"}" \
+-          "${MINT_FLAGS[@]+"${MINT_FLAGS[@]}"}" \
+-          "${KILL_SWITCH_FLAGS[@]+"${KILL_SWITCH_FLAGS[@]}"}"
++          "${MINT_FLAGS[@]+"${MINT_FLAGS[@]}"}"
+ 
+     # fullsend run deletes the staged bundle as soon as it reads it; this
+     # removes it when the run never started or stopped before reading it.
+diff --git a/internal/cli/fullsenddir.go b/internal/cli/fullsenddir.go
+index 4e3ffa5d3..009d65a3d 100644
+--- a/internal/cli/fullsenddir.go
++++ b/internal/cli/fullsenddir.go
+@@ -20,15 +20,10 @@ const defaultFullsendDir = ".fullsend"
+ // installs a PreRunE that reports a missing default directory before the
+ // command does anything else. Without the check a missing directory would
+ // surface as a failure to read some file inside it, which does not tell the
+-// user that the flag exists. cobra checks flag groups (such as mutually
+-// exclusive flags) only after PreRunE, so the PreRunE checks them first:
+-// a flag conflict is reported as itself, not as a missing directory.
++// user that the flag exists.
+ func addFullsendDirFlag(cmd *cobra.Command, p *string) {
+ 	cmd.Flags().StringVar(p, "fullsend-dir", defaultFullsendDir, "path to the .fullsend configuration directory")
+ 	cmd.PreRunE = func(cmd *cobra.Command, _ []string) error {
+-		if err := cmd.ValidateFlagGroups(); err != nil {
+-			return err
+-		}
+ 		return checkDefaultFullsendDir(cmd.Flags().Changed("fullsend-dir"), *p)
+ 	}
+ }
+diff --git a/internal/cli/github_client.go b/internal/cli/github_client.go
+index 83040f01c..ed14beff1 100644
+--- a/internal/cli/github_client.go
++++ b/internal/cli/github_client.go
+@@ -226,21 +226,6 @@ func configuredGitHubAPIURL() string {
+ 	return githubAPIURLForServer(githubServerBaseURLFn(), os.Getenv("GITHUB_API_URL"))
+ }
+ 
+-// checkGitHubServerUsable refuses a GITHUB_SERVER_URL that names a GitHub
+-// instance whose API this CLI cannot use, such as one over plain HTTP or
+-// one without its own GITHUB_API_URL: newConfiguredHostGitHubClient would
+-// send that instance's token to api.github.com instead.
+-func checkGitHubServerUsable() error {
+-	server := strings.TrimSpace(os.Getenv("GITHUB_SERVER_URL"))
+-	if server == "" || configuredGitHubAPIURL() != "" {
+-		return nil
+-	}
+-	if u, err := url.Parse(server); err != nil || !strings.EqualFold(u.Hostname(), "github.com") {
+-		return fmt.Errorf("GITHUB_SERVER_URL %q names a GitHub instance whose API this CLI cannot use (it needs https and GITHUB_API_URL set to that instance's API)", server)
+-	}
+-	return nil
+-}
+-
+ // newConfiguredHostGitHubClient builds a GitHub API client for token that
+ // stays on api.github.com unless configuredGitHubAPIURL names the
+ // configured instance's API. It is used where the token must not follow
+diff --git a/internal/cli/poll_jira_github.go b/internal/cli/poll_jira_github.go
+index d54905383..178baac14 100644
+--- a/internal/cli/poll_jira_github.go
++++ b/internal/cli/poll_jira_github.go
+@@ -2,6 +2,7 @@ package cli
+ 
+ import (
+ 	"fmt"
++	"net/url"
+ 	"os"
+ 	"strings"
+ 	"time"
+@@ -69,8 +70,10 @@ func defaultJiraPollClients() jiraPollClients {
+ // the client would otherwise send the records and the token to
+ // api.github.com in its place.
+ func newDispatchClient() (jiradispatch.WorkflowDispatcher, error) {
+-	if err := checkGitHubServerUsable(); err != nil {
+-		return nil, fmt.Errorf("%w, so the records are not sent to api.github.com instead", err)
++	if server := strings.TrimSpace(os.Getenv("GITHUB_SERVER_URL")); server != "" && configuredGitHubAPIURL() == "" {
++		if u, err := url.Parse(server); err != nil || !strings.EqualFold(u.Hostname(), "github.com") {
++			return nil, fmt.Errorf("GITHUB_SERVER_URL %q names a GitHub instance whose API this CLI cannot use (it needs https and GITHUB_API_URL set to that instance's API), so the records are not sent to api.github.com instead", server)
++		}
+ 	}
+ 	token, err := resolveToken()
+ 	if err != nil {
+diff --git a/internal/cli/run.go b/internal/cli/run.go
+index 13e2898b4..9371e2ed4 100644
+--- a/internal/cli/run.go
++++ b/internal/cli/run.go
+@@ -208,13 +208,6 @@ type resolveFlags struct {
+ 	maxResources int
+ 	treeFetcher  gitfetch.TreeFetchFunc // injected by tests; nil means use default
+ 	gitToken     string                 // injected by tests; empty means resolve from env
+-
+-	// checkDefaultBranchKillSwitch also reads kill_switch at the head of
+-	// the default branch of GITHUB_REPOSITORY (#10393).
+-	checkDefaultBranchKillSwitch bool
+-	// defaultBranchClient builds the client for that read; injected by
+-	// tests, nil means newConfiguredHostGitHubClient.
+-	defaultBranchClient func(token string) forge.Client
+ }
+ 
+ // statusOpts holds the optional status notification parameters for a run.
+@@ -513,8 +506,6 @@ func newRunCmd() *cobra.Command {
+ 	cmd.Flags().StringVar(&forgeFlag, "forge", "", `forge platform to use (e.g. "github", "gitlab", "forgejo"); auto-detected from CI env vars when omitted`)
+ 	cmd.Flags().StringVar(&eventFile, "event-file", "", "path to a normalized event JSON file for CEL overlay resolution (ADR 0088)")
+ 	cmd.Flags().BoolVar(&rFlags.offline, "offline", false, "reject network fetches; only use cached remote resources")
+-	cmd.Flags().BoolVar(&rFlags.checkDefaultBranchKillSwitch, "check-default-branch-kill-switch", false, "GitHub only: also stop when kill_switch is on in .fullsend/ at the head of the default branch of $GITHUB_REPOSITORY, or when it cannot be read there")
+-	cmd.MarkFlagsMutuallyExclusive("offline", "check-default-branch-kill-switch")
+ 	cmd.Flags().IntVar(&rFlags.maxDepth, "max-depth", resolve.DefaultMaxDepth, "maximum dependency depth for transitive resolution (0 disables)")
+ 	cmd.Flags().IntVar(&rFlags.maxResources, "max-resources", resolve.DefaultMaxResources, "maximum total remote resources per harness")
+ 	cmd.Flags().StringVar(&sOpts.runURL, "run-url", "", "URL of the CI/CD run for status comments")
+@@ -724,36 +715,6 @@ func runAgent(ctx context.Context, agentName, fullsendDir, outputBase, targetRep
+ 		}
+ 		killSwitch = rc.perRepo != nil && rc.perRepo.IsKillSwitchActive()
+ 	}
+-	// A switch merged after a job was queued is not in its checkout, so a
+-	// shipped GitHub agent job also reads the default branch (#10393). A
+-	// read that fails stops the run too, reported apart from a switch that
+-	// is on.
+-	if !killSwitch && rFlags.checkDefaultBranchKillSwitch {
+-		if forgePlatform != repos.ForgeGitHub {
+-			return fmt.Errorf("--check-default-branch-kill-switch reads the default branch through the GitHub API; this run's forge is %q", forgePlatform)
+-		}
+-		newClient := rFlags.defaultBranchClient
+-		if newClient == nil {
+-			newClient = func(token string) forge.Client { return newConfiguredHostGitHubClient(token) }
+-		}
+-		active, readErr := readDefaultBranchKillSwitch(ctx, composeGitToken, newClient)
+-		if readErr != nil {
+-			printer.StepFail("Could not read the kill switch from the default branch")
+-			// A run cancelled during the read did not fail to read the
+-			// switch, so it posts no failure comment.
+-			if ctx.Err() == nil {
+-				// The detail lands on the issue or PR, where Actions log
+-				// masking does not apply, so it gets the same redaction as
+-				// a config load failure. Best effort: the native bundle
+-				// only feeds redaction here.
+-				failureSecrets, _ := nativeBundle.parse()
+-				detail := redactFeedback(readErr.Error(), failureSecrets)
+-				reportRunStoppedEarly(ctx, agentName, absFullsendDir, forgePlatform, sOpts, detail, "Kill switch read failure", printer)
+-			}
+-			return readErr
+-		}
+-		killSwitch = active
+-	}
+ 	if killSwitch {
+ 		printer.StepFail("Kill switch is active — all agent dispatch halted")
+ 		killErr := errors.New("kill switch active; set kill_switch: false in config.yaml to resume")
+@@ -9501,9 +9462,8 @@ func withAgentsRepoHostAllowed(policy fetch.FetchPolicy, forgeClient forge.Clien
+ 
+ // rawFileContentReader is implemented by forge clients that can read a
+ // file in full through the contents API's raw media type
+-// (gh.LiveClient.GetRawFileContentAtRef). It is kept local to this package,
+-// for the agents-repo host path and the default-branch kill switch read,
+-// rather than added to forge.Client.
++// (gh.LiveClient.GetRawFileContentAtRef). It is kept local to the
++// agents-repo host path rather than added to forge.Client.
+ type rawFileContentReader interface {
+ 	GetRawFileContentAtRef(ctx context.Context, owner, repo, path, ref string) ([]byte, error)
+ }
+diff --git a/internal/cli/run_killswitch_default_branch.go b/internal/cli/run_killswitch_default_branch.go
+deleted file mode 100644
+index 1332b89c9..000000000
+--- a/internal/cli/run_killswitch_default_branch.go
++++ /dev/null
+@@ -1,112 +0,0 @@
+-package cli
+-
+-import (
+-	"context"
+-	"errors"
+-	"fmt"
+-	"os"
+-	"strings"
+-	"time"
+-
+-	"github.com/fullsend-ai/fullsend/internal/config"
+-	"github.com/fullsend-ai/fullsend/internal/forge"
+-)
+-
+-// errDefaultBranchKillSwitchUnreadable marks a run that
+-// --check-default-branch-kill-switch stopped because kill_switch could not
+-// be read from the default branch. It is kept apart from the active-switch
+-// error, so a failed read is never reported as a switch someone set.
+-var errDefaultBranchKillSwitchUnreadable = errors.New("could not read kill_switch from the default branch")
+-
+-// defaultBranchKillSwitchTimeout bounds the whole default-branch read,
+-// the client's own retries included. A rate limit that resets later than
+-// this fails the read at once instead of holding the job until the reset.
+-const defaultBranchKillSwitchTimeout = 2 * time.Minute
+-
+-// The default-branch layers, at the repository root: the files a shipped
+-// agent job reads from its checkout with fullsend-dir: .fullsend.
+-const (
+-	defaultBranchOverlayConfig = ".fullsend/" + config.OverlayConfigFile
+-	defaultBranchBaseConfig    = ".fullsend/" + config.BaseConfigFile
+-)
+-
+-// readDefaultBranchKillSwitch reports whether kill_switch is on in
+-// .fullsend/config.yaml over .fullsend/config.base.yaml at the head of the
+-// default branch of GITHUB_REPOSITORY, read with token through the forge
+-// client newClient builds. Any failure, including a repository with neither
+-// file there, is an error wrapping errDefaultBranchKillSwitchUnreadable.
+-func readDefaultBranchKillSwitch(ctx context.Context, token string, newClient func(token string) forge.Client) (bool, error) {
+-	active, err := defaultBranchKillSwitch(ctx, token, newClient)
+-	if err != nil {
+-		return false, fmt.Errorf("%w: %w", errDefaultBranchKillSwitchUnreadable, err)
+-	}
+-	return active, nil
+-}
+-
+-// defaultBranchKillSwitch does readDefaultBranchKillSwitch's read. Both
+-// files are read at the commit the branch ref resolves to, so they come
+-// from the same commit. The ref lookup needs contents read, so a file that
+-// is then not found is absent, not hidden from the token.
+-func defaultBranchKillSwitch(ctx context.Context, token string, newClient func(token string) forge.Client) (bool, error) {
+-	repo := os.Getenv("GITHUB_REPOSITORY")
+-	owner, name, ok := strings.Cut(repo, "/")
+-	if !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+-		return false, fmt.Errorf("GITHUB_REPOSITORY %q is not owner/repo", repo)
+-	}
+-	if err := checkGitHubServerUsable(); err != nil {
+-		return false, err
+-	}
+-	if token == "" {
+-		return false, errGitHubTokenMissing
+-	}
+-	ctx, cancel := context.WithTimeout(ctx, defaultBranchKillSwitchTimeout)
+-	defer cancel()
+-	client := newClient(token)
+-	// The files are read in full with the raw media type, kept off
+-	// forge.Client as in readAgentsRepoFileAtRef. There is no fallback to
+-	// GetFileContentAtRef: on GitHub it reads a file over 1 MiB as empty,
+-	// which would read the switch as off.
+-	raw, ok := client.(rawFileContentReader)
+-	if !ok {
+-		return false, fmt.Errorf("%T cannot read a file in full", client)
+-	}
+-	info, err := client.GetRepo(ctx, owner, name)
+-	if err != nil {
+-		return false, err
+-	}
+-	branch := info.DefaultBranch
+-	if branch == "" {
+-		return false, fmt.Errorf("%q reports no default branch", repo)
+-	}
+-	sha, err := client.GetBranchRef(ctx, owner, name, branch)
+-	if err != nil {
+-		return false, fmt.Errorf("resolve branch %q: %w", branch, err)
+-	}
+-	overlay, haveOverlay, err := readConfigFileAtCommit(ctx, raw, owner, name, defaultBranchOverlayConfig, sha)
+-	if err != nil {
+-		return false, err
+-	}
+-	base, haveBase, err := readConfigFileAtCommit(ctx, raw, owner, name, defaultBranchBaseConfig, sha)
+-	if err != nil {
+-		return false, err
+-	}
+-	if !haveOverlay && !haveBase {
+-		return false, fmt.Errorf("neither %s nor %s is on branch %q at %s (a .fullsend that is a symlink or a submodule is not followed)",
+-			defaultBranchOverlayConfig, defaultBranchBaseConfig, branch, sha)
+-	}
+-	return config.KillSwitchFromLayers(overlay, base)
+-}
+-
+-// readConfigFileAtCommit reads path at sha in full (the raw media type, so
+-// a file over the contents API's 1 MiB JSON limit is not read as empty).
+-// found is false only when the file is not there.
+-func readConfigFileAtCommit(ctx context.Context, client rawFileContentReader, owner, repo, path, sha string) (data []byte, found bool, err error) {
+-	data, err = client.GetRawFileContentAtRef(ctx, owner, repo, path, sha)
+-	if errors.Is(err, forge.ErrNotFound) {
+-		return nil, false, nil
+-	}
+-	if err != nil {
+-		return nil, false, fmt.Errorf("read %s: %w", path, err)
+-	}
+-	return data, true, nil
+-}
+diff --git a/internal/config/kill_switch_layers.go b/internal/config/kill_switch_layers.go
+deleted file mode 100644
+index 0a0da47ac..000000000
+--- a/internal/config/kill_switch_layers.go
++++ /dev/null
+@@ -1,44 +0,0 @@
+-package config
+-
+-import (
+-	"fmt"
+-
+-	"gopkg.in/yaml.v3"
+-)
+-
+-// KillSwitchFromLayers reports whether kill_switch is on in a
+-// config.yaml (overlay) over config.base.yaml (base) pair given as raw
+-// file contents, with IsKillSwitchActive's precedence: a layer that sets
+-// the key decides, and one that omits it falls through to the next, down
+-// to the default (off). An empty or nil layer sets nothing. Only
+-// kill_switch is decoded, so keys elsewhere in a file that this version
+-// does not know, or would reject, cannot fail the read. A layer that is
+-// not YAML, or whose kill_switch is not a boolean, is an error naming
+-// that layer.
+-func KillSwitchFromLayers(overlay, base []byte) (bool, error) {
+-	overlaySwitch, err := decodeKillSwitch(OverlayConfigFile, overlay)
+-	if err != nil {
+-		return false, err
+-	}
+-	baseSwitch, err := decodeKillSwitch(BaseConfigFile, base)
+-	if err != nil {
+-		return false, err
+-	}
+-	cfg := &perRepoConfig{
+-		KillSwitch: overlaySwitch,
+-		parent:     &perRepoConfig{KillSwitch: baseSwitch, parent: &perRepoDefaults{}},
+-	}
+-	return cfg.IsKillSwitchActive(), nil
+-}
+-
+-// decodeKillSwitch returns the kill_switch value of one config layer: nil
+-// when the layer omits it or sets it to null.
+-func decodeKillSwitch(name string, data []byte) (*bool, error) {
+-	var layer struct {
+-		KillSwitch *bool `yaml:"kill_switch"`
+-	}
+-	if err := yaml.Unmarshal(data, &layer); err != nil {
+-		return nil, fmt.Errorf("%s: %w", name, err)
+-	}
+-	return layer.KillSwitch, nil
+-}
+diff --git a/internal/forge/github/github.go b/internal/forge/github/github.go
+index bfa114473..1fb74a62d 100644
+--- a/internal/forge/github/github.go
++++ b/internal/forge/github/github.go
+@@ -2811,10 +2811,8 @@ func (c *LiveClient) DeleteFile(ctx context.Context, owner, repo, path, message
+ }
+ 
+ // GetRef returns the commit SHA for the given ref path (e.g., "heads/main", "tags/v0").
+-// Each segment of refPath is escaped: git allows "#" and "%" in a ref name,
+-// and unescaped they would cut or break the request path.
+ func (c *LiveClient) GetRef(ctx context.Context, owner, repo, refPath string) (string, error) {
+-	refResp, err := c.get(ctx, fmt.Sprintf("/repos/%s/%s/git/ref/%s", owner, repo, escapePathSegments(refPath)))
++	refResp, err := c.get(ctx, fmt.Sprintf("/repos/%s/%s/git/ref/%s", owner, repo, refPath))
+ 	if err != nil {
+ 		return "", fmt.Errorf("get ref %s/%s@%s: %w", owner, repo, refPath, err)
+ 	}

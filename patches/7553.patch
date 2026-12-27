@@ -1,0 +1,418 @@
+diff --git a/internal/cli/run.go b/internal/cli/run.go
+index 13e2898b4..bb6f036d4 100644
+--- a/internal/cli/run.go
++++ b/internal/cli/run.go
+@@ -6021,34 +6021,23 @@ func agentSpanEndAttrs(iteration, exitCode int, system, runtimeName string, m *a
+ 		stringAttr("gen_ai.provider.name", system),
+ 		boundedStringAttr("gen_ai.request.model", m.Model),
+ 		stringAttr("fullsend.runtime", runtimeName),
++		// The GenAI semconv (v1.40.0+) defines input_tokens as including
++		// cached tokens. RunMetrics.InputTokens is uncached input, so add the
++		// cache counters back; backends that price from the convention
++		// subtract them out again and would otherwise go negative (#9532).
++		attribute.Int("gen_ai.usage.input_tokens", m.InputTokens+m.CacheReadInputTokens+m.CacheCreationInputTokens),
++		// Marks input_tokens above as the inclusive count. Spans written
++		// before that change have no such attribute, which is how a reader
++		// tells the two apart. service.version cannot: a source build
++		// stamps "dev" or a git describe string (a bare commit id on CI's
++		// shallow clone), not a release number.
++		attribute.Bool("fullsend.usage.input_includes_cache", true),
++		attribute.Int("gen_ai.usage.output_tokens", outputTokens),
++		attribute.Int("gen_ai.usage.cache_creation.input_tokens", m.CacheCreationInputTokens),
++		attribute.Int("gen_ai.usage.cache_read.input_tokens", m.CacheReadInputTokens),
+ 		attribute.Float64("fullsend.cost_usd", roundUSD(m.TotalCostUSD)),
+ 		attribute.Int("fullsend.tool_calls", int(m.ToolCalls.Load())),
+ 	}
+-	// Mixed-model iterations emit gen_ai.usage.* on per-model usage
+-	// children instead of here, so a backend that auto-sums those keys
+-	// (MLflow) cannot add this rollup to the components (#7550). The
+-	// parent identity and fullsend.cost_usd stay. Components carry no
+-	// reasoning attribute, so the reasoning count remains on this span.
+-	if isMixedModelUsage(m) {
+-		attrs = append(attrs, attribute.Bool(attrUsageRollup, true))
+-	} else {
+-		attrs = append(attrs,
+-			// The GenAI semconv (v1.40.0+) defines input_tokens as including
+-			// cached tokens. RunMetrics.InputTokens is uncached input, so add the
+-			// cache counters back; backends that price from the convention
+-			// subtract them out again and would otherwise go negative (#9532).
+-			attribute.Int("gen_ai.usage.input_tokens", m.InputTokens+m.CacheReadInputTokens+m.CacheCreationInputTokens),
+-			// Marks input_tokens above as the inclusive count. Spans written
+-			// before that change have no such attribute, which is how a reader
+-			// tells the two apart. service.version cannot: a source build
+-			// stamps "dev" or a git describe string (a bare commit id on CI's
+-			// shallow clone), not a release number.
+-			attribute.Bool("fullsend.usage.input_includes_cache", true),
+-			attribute.Int("gen_ai.usage.output_tokens", outputTokens),
+-			attribute.Int("gen_ai.usage.cache_creation.input_tokens", m.CacheCreationInputTokens),
+-			attribute.Int("gen_ai.usage.cache_read.input_tokens", m.CacheReadInputTokens),
+-		)
+-	}
+ 	if m.ReasoningTokens > 0 {
+ 		// gen_ai.usage.reasoning.output_tokens is the semconv key (v1.41.0+).
+ 		// gen_ai.usage.reasoning_tokens is the deprecated fullsend key. It
+@@ -6422,13 +6411,6 @@ func finalizeAgentSpan(span trace.Span, runErr error, iteration, exitCode int, s
+ 	// SIGTERM handleRunCancellation names) still lands its unanswered calls
+ 	// in the file sink before the process goes.
+ 	recordToolSpanOverflow(span, toolSpans.Finish())
+-	// Usage children end before the agent span so they reach the file
+-	// sink on a cancelled iteration, the same way unanswered tool spans do.
+-	var runnerEnv map[string]string
+-	if toolSpans != nil {
+-		runnerEnv = toolSpans.runnerEnv
+-	}
+-	emitPerModelUsageSpans(span, system, runtimeName, m, runnerEnv)
+ 	span.SetAttributes(agentSpanEndAttrs(iteration, exitCode, system, runtimeName, m)...)
+ 	switch {
+ 	case runErr != nil:
+diff --git a/internal/cli/usage_spans.go b/internal/cli/usage_spans.go
+deleted file mode 100644
+index 946fa01de..000000000
+--- a/internal/cli/usage_spans.go
++++ /dev/null
+@@ -1,229 +0,0 @@
+-package cli
+-
+-import (
+-	"context"
+-	"sort"
+-	"strings"
+-
+-	"go.opentelemetry.io/otel/attribute"
+-	"go.opentelemetry.io/otel/codes"
+-	"go.opentelemetry.io/otel/trace"
+-
+-	agentruntime "github.com/fullsend-ai/fullsend/internal/runtime"
+-	"github.com/fullsend-ai/fullsend/internal/security"
+-)
+-
+-// Synthetic per-model usage spans. A mixed-model iteration already has
+-// the correct breakdown in RunMetrics.PerModelUsage (one entry per child
+-// model plus the parent), but the agent span used to export only the
+-// parent's identity with totals that included every child. Backends that
+-// key native cost off gen_ai.request.model / gen_ai.provider.name then
+-// attributed the whole run to the parent (#7550).
+-//
+-// When len(PerModelUsage) > 1, finalizeAgentSpan emits one usage child
+-// of the agent span per entry, each carrying that spec's serving-endpoint
+-// provider, effective model, token fields, request count, and cost. The
+-// agent span keeps the parent identity and fullsend.cost_usd as the
+-// iteration rollup, but drops gen_ai.usage.* so a backend that auto-sums
+-// those attributes (MLflow; ADR 0050 2026-08-18) cannot add the rollup
+-// to the components. Single-model runs and runtimes that leave
+-// PerModelUsage nil keep today's agent-span attributes and emit no
+-// children.
+-//
+-// These spans are usage attribution, not the recursive sub-agent span
+-// expansion ADR 0050 deferred: they are near-zero-duration, carry no
+-// turns or content, and are keyed by model spec rather than by Agent-tool
+-// call.
+-
+-const (
+-	// usageSpanNamePrefix is the span-name prefix for per-model usage
+-	// components, matching execute_tool's "execute_tool <name>" shape.
+-	usageSpanNamePrefix = "usage "
+-
+-	// unknownModelSpec is the PerModelUsage bucket foldPiSubagentUsage
+-	// uses for a child record with no model spec. splitModelSpec maps
+-	// the same token (and empty / unparseable keys) to provider and
+-	// model "unknown" rather than running translatePiModel, which would
+-	// mis-attribute them to the default Vertex provider.
+-	unknownModelSpec = "unknown"
+-
+-	attrUsageComponent = "fullsend.usage.component"
+-	attrUsageRollup    = "fullsend.usage.rollup"
+-	attrUsageRequests  = "fullsend.usage.requests"
+-	attrUsageModelSpec = "fullsend.usage.model_spec"
+-	attrUsageDropped   = "fullsend.usage.dropped"
+-
+-	// usageSpansScope matches telemetry.Setup's instrumentation scope so
+-	// usage children land in the same scope as the rest of the run. Tests
+-	// that start the parent under a different tracer name still record
+-	// them: the provider is shared.
+-	usageSpansScope = "github.com/fullsend-ai/fullsend/internal/telemetry"
+-
+-	// maxUsageSpanNameBytes bounds the model portion of a usage span name.
+-	// A usage span is not an execute_tool span; this stays a dedicated
+-	// constant rather than reusing tool_spans.go's maxToolSpanNameBytes so
+-	// the two bounds can move independently of each other.
+-	maxUsageSpanNameBytes = 128
+-
+-	// maxUsageSpansPerIteration bounds how many usage children one
+-	// iteration may emit. PerModelUsage keys come from a sandbox-writable
+-	// file capped at piSubagentUsageMaxBytes (internal/runtime/
+-	// pi_subagents.go, ~4k child records per its own comment); with
+-	// isMixedModelUsage requiring only len(PerModelUsage) > 1, a legitimate
+-	// parent entry plus attacker-controlled distinct keys could otherwise
+-	// emit thousands of children in a burst right before the agent span
+-	// ends. tool_spans.go caps the structurally similar execute_tool stream
+-	// at maxToolSpansPerIteration for the same reason (the OTLP batch
+-	// processor's default queue, 2048, drop-newest, would otherwise evict
+-	// the agent span); this reuses that value rather than inventing a new
+-	// one to reason about.
+-	maxUsageSpansPerIteration = maxToolSpansPerIteration
+-)
+-
+-// isMixedModelUsage reports whether m has a per-model breakdown with more
+-// than one spec. One entry is the parent-only case (an Agent-enabled
+-// iteration that dispatched nothing, or a retry that did); nil is a
+-// runtime without sub-agents. Both keep current agent-span attributes.
+-func isMixedModelUsage(m *agentruntime.RunMetrics) bool {
+-	return m != nil && len(m.PerModelUsage) > 1
+-}
+-
+-// splitModelSpec parses a PerModelUsage key into serving-endpoint provider
+-// and effective model id. Specs are already canonical (foldPiSubagentUsage
+-// keys by the child's model spec); this does not run translatePiModel.
+-func splitModelSpec(spec string) (provider, model string) {
+-	spec = strings.TrimSpace(spec)
+-	if spec == "" || spec == unknownModelSpec {
+-		return unknownModelSpec, unknownModelSpec
+-	}
+-	head, rest, ok := strings.Cut(spec, "/")
+-	head = strings.ToLower(strings.TrimSpace(head))
+-	rest = strings.TrimSpace(rest)
+-	if !ok {
+-		return unknownModelSpec, spec
+-	}
+-	if head == "" {
+-		head = unknownModelSpec
+-	}
+-	if rest == "" {
+-		rest = unknownModelSpec
+-	}
+-	return head, rest
+-}
+-
+-func usageSpanName(model string) string {
+-	model = strings.ToValidUTF8(truncateStatusMsgTo(model, maxUsageSpanNameBytes), "")
+-	if model == "" {
+-		return strings.TrimSpace(usageSpanNamePrefix)
+-	}
+-	return usageSpanNamePrefix + model
+-}
+-
+-// emitPerModelUsageSpans writes one Internal child of parent per
+-// PerModelUsage entry when the iteration is mixed-model. Children are
+-// started and ended here, before the agent span ends, so they land in the
+-// file sink on a cancelled iteration the same way unanswered tool spans
+-// do. runnerEnv feeds the literal pass that sanitizes each spec (see
+-// sanitizeModelSpec). A nil parent, a non-recording parent, or a non-mixed
+-// breakdown is a no-op.
+-func emitPerModelUsageSpans(parent trace.Span, system, runtimeName string, m *agentruntime.RunMetrics, runnerEnv map[string]string) {
+-	if parent == nil || !parent.IsRecording() || !isMixedModelUsage(m) {
+-		return
+-	}
+-	specs := make([]string, 0, len(m.PerModelUsage))
+-	for spec := range m.PerModelUsage {
+-		specs = append(specs, spec)
+-	}
+-	sort.Strings(specs)
+-
+-	// Cap before anything else touches the tracer: the count of distinct
+-	// specs is under the sandboxed agent's control (see
+-	// maxUsageSpansPerIteration), so an oversized breakdown must never reach
+-	// tracer.Start.
+-	dropped := 0
+-	if len(specs) > maxUsageSpansPerIteration {
+-		dropped = len(specs) - maxUsageSpansPerIteration
+-		specs = specs[:maxUsageSpansPerIteration]
+-	}
+-	recordUsageSpanOverflow(parent, dropped)
+-
+-	ctx := trace.ContextWithSpan(context.Background(), parent)
+-	tracer := parent.TracerProvider().Tracer(usageSpansScope)
+-	pipeline := security.OutputPipeline()
+-	for _, spec := range specs {
+-		u := m.PerModelUsage[spec]
+-		safeSpec := sanitizeModelSpec(pipeline, runnerEnv, spec)
+-		provider, model := splitModelSpec(safeSpec)
+-		if runtimeName != "pi" && strings.TrimSpace(safeSpec) != "" && strings.TrimSpace(safeSpec) != unknownModelSpec {
+-			// Claude and Codex report model ids, not Pi provider/id specs.
+-			// Their children use the iteration's serving endpoint, including
+-			// gateway routes whose prefix was removed by the runtime.
+-			provider, model = system, strings.TrimSpace(safeSpec)
+-		}
+-		_, span := tracer.Start(ctx, usageSpanName(model),
+-			trace.WithSpanKind(trace.SpanKindInternal),
+-			trace.WithAttributes(usageComponentSpanAttrs(safeSpec, provider, model, runtimeName, u)...),
+-		)
+-		span.SetStatus(codes.Ok, "")
+-		span.End()
+-	}
+-}
+-
+-// sanitizeModelSpec runs a PerModelUsage key through redactText, the
+-// shared redaction helper toolSpanTracker.safeName uses, before any part of
+-// it reaches a span name or attribute. The key is not trusted input:
+-// foldPiSubagentUsage (internal/runtime/pi_subagents.go) keys entries by a
+-// child record's "model" field, read back from a file the sandbox can
+-// write, and its own comments acknowledge a malformed line may be
+-// agent-authored. scanOutputFiles (run.go) skips the telemetry JSONL
+-// outright on the invariant that every stream-derived string landing on a
+-// span was already scanned at assembly. redactText supplies the pieces that
+-// invariant relies on: the runner env literal pass, whole-string masking
+-// when the normalizer stripped something or the text is not valid UTF-8,
+-// and maskURLs for URL userinfo, query and fragment. A spec that carries
+-// findings but sanitizes to nothing is dropped (splitModelSpec("") maps it
+-// to the unknown bucket) rather than shown. It runs on the whole spec,
+-// before splitting or truncating, so a cut can never split a credential
+-// past recognition.
+-func sanitizeModelSpec(pipeline *security.Pipeline, runnerEnv map[string]string, spec string) string {
+-	var findings []security.Finding
+-	return redactText(pipeline, runnerEnv, spec, &findings)
+-}
+-
+-// recordUsageSpanOverflow marks the parent agent span when its iteration's
+-// per-model breakdown had more distinct specs than maxUsageSpansPerIteration
+-// allows, mirroring the contract recordToolSpanOverflow gives execute_tool
+-// spans: a consumer can tell a capped usage-component set from an uncapped
+-// one.
+-func recordUsageSpanOverflow(parent trace.Span, dropped int) {
+-	if dropped > 0 {
+-		parent.SetAttributes(attribute.Int(attrUsageDropped, dropped))
+-	}
+-}
+-
+-func usageComponentSpanAttrs(spec, provider, model, runtimeName string, u agentruntime.ModelUsage) []attribute.KeyValue {
+-	// Match agentSpanEndAttrs: input_tokens includes the cache counters
+-	// (GenAI semconv v1.40.0+, #9532) and output_tokens includes reasoning,
+-	// which codex and opencode keep out of OutputTokens (#9386).
+-	outputTokens := u.OutputTokens
+-	if agentruntime.OutputExcludesReasoning(runtimeName) {
+-		outputTokens += u.ReasoningTokens
+-	}
+-	attrs := []attribute.KeyValue{
+-		attribute.String("gen_ai.operation.name", "invoke_agent"),
+-		boundedStringAttr("gen_ai.system", provider),
+-		boundedStringAttr("gen_ai.provider.name", provider),
+-		boundedStringAttr("gen_ai.request.model", model),
+-		stringAttr("fullsend.runtime", runtimeName),
+-		attribute.Bool(attrUsageComponent, true),
+-		boundedStringAttr(attrUsageModelSpec, spec),
+-		attribute.Int(attrUsageRequests, u.Requests),
+-		attribute.Int("gen_ai.usage.input_tokens", u.InputTokens+u.CacheReadInputTokens+u.CacheCreationInputTokens),
+-		attribute.Bool("fullsend.usage.input_includes_cache", true),
+-		attribute.Int("gen_ai.usage.output_tokens", outputTokens),
+-		attribute.Int("gen_ai.usage.cache_creation.input_tokens", u.CacheCreationInputTokens),
+-		attribute.Int("gen_ai.usage.cache_read.input_tokens", u.CacheReadInputTokens),
+-		attribute.Float64("fullsend.cost_usd", roundUSD(u.CostUSD)),
+-	}
+-	return attrs
+-}
+diff --git a/internal/evalmeasure/fitness.go b/internal/evalmeasure/fitness.go
+index ea26796c9..cad9393d2 100644
+--- a/internal/evalmeasure/fitness.go
++++ b/internal/evalmeasure/fitness.go
+@@ -103,7 +103,7 @@ func ScoreFitnessNamed(tr Trace, evalName, version string) EvaluationResult {
+ 		{"work_item", workItemOK(run)},
+ 		{"operation", attrNonEmpty(run, AttrGenAIOperationName)},
+ 		{"model", modelOK(run, agents)},
+-		{"usage", usageOK(tr, run, agents)},
++		{"usage", usageOK(run, agents)},
+ 		{"cost_tools_turns", costOK},
+ 		{"exit", hasExit(run)},
+ 	}
+@@ -202,38 +202,22 @@ func modelOK(run Span, agents []Span) bool {
+ 	return hasModel && hasSystem
+ }
+ 
+-func usageOK(tr Trace, run Span, agents []Span) bool {
+-	if spanHasGenAIUsage(run) {
+-		return true
+-	}
+-	for _, a := range agents {
+-		if spanHasGenAIUsage(a) {
++func usageOK(run Span, agents []Span) bool {
++	if _, ok := run.AttrInt(AttrGenAIUsageInputTokens); ok {
++		if _, ok := run.AttrInt(AttrGenAIUsageOutputTokens); ok {
+ 			return true
+ 		}
+ 	}
+-	// Mixed-model iterations put gen_ai.usage.* on per-model usage
+-	// children, not on the agent span, so MLflow cannot double-count
+-	// the rollup with the components (#7550). Those children still
+-	// satisfy the usage check.
+-	for _, s := range tr.Spans {
+-		if isUsageComponent(s) && spanHasGenAIUsage(s) {
++	for _, a := range agents {
++		_, inOK := a.AttrInt(AttrGenAIUsageInputTokens)
++		_, outOK := a.AttrInt(AttrGenAIUsageOutputTokens)
++		if inOK && outOK {
+ 			return true
+ 		}
+ 	}
+ 	return false
+ }
+ 
+-func spanHasGenAIUsage(s Span) bool {
+-	_, inOK := s.AttrInt(AttrGenAIUsageInputTokens)
+-	_, outOK := s.AttrInt(AttrGenAIUsageOutputTokens)
+-	return inOK && outOK
+-}
+-
+-func isUsageComponent(s Span) bool {
+-	v, ok := s.AttrBool("fullsend.usage.component")
+-	return ok && v
+-}
+-
+ func costToolsTurnsDetail(run Span, agents []Span) (bool, []string) {
+ 	hasCost := false
+ 	hasTools := false
+diff --git a/internal/runtime/codex_subagents.go b/internal/runtime/codex_subagents.go
+index 990966fbd..7915ea6c1 100644
+--- a/internal/runtime/codex_subagents.go
++++ b/internal/runtime/codex_subagents.go
+@@ -381,7 +381,6 @@ func (r CodexRuntime) foldCodexChildUsage(sandboxName string, childIDs []string,
+ 		Requests:                 1,
+ 		InputTokens:              m.InputTokens,
+ 		OutputTokens:             m.OutputTokens,
+-		ReasoningTokens:          m.ReasoningTokens,
+ 		CacheCreationInputTokens: m.CacheCreationInputTokens,
+ 		CacheReadInputTokens:     m.CacheReadInputTokens,
+ 		CostUSD:                  m.TotalCostUSD,
+@@ -431,7 +430,6 @@ func (r CodexRuntime) foldCodexChildUsage(sandboxName string, childIDs []string,
+ 			Requests:                 1,
+ 			InputTokens:              c.Input,
+ 			OutputTokens:             c.Output,
+-			ReasoningTokens:          reasoning,
+ 			CacheCreationInputTokens: cacheWrite,
+ 			CacheReadInputTokens:     cacheRead,
+ 		})
+diff --git a/internal/runtime/runtime.go b/internal/runtime/runtime.go
+index 4a67c8be7..3e27c98ab 100644
+--- a/internal/runtime/runtime.go
++++ b/internal/runtime/runtime.go
+@@ -50,18 +50,12 @@ type RunMetrics struct {
+ // iteration, one per sub-agent call); the claude runtime has no source for
+ // it and leaves it zero.
+ type ModelUsage struct {
+-	Requests                 int `json:"requests"`
+-	InputTokens              int `json:"input_tokens"`
+-	OutputTokens             int `json:"output_tokens"`
+-	CacheCreationInputTokens int `json:"cache_creation_input_tokens"`
+-	CacheReadInputTokens     int `json:"cache_read_input_tokens"`
+-	// ReasoningTokens is this model's reasoning share, filled only by
+-	// runtimes whose OutputTokens exclude reasoning (see
+-	// OutputExcludesReasoning), so a per-model span can add it back the way
+-	// the agent span does. Runtimes that count reasoning inside output
+-	// leave it zero.
+-	ReasoningTokens int     `json:"reasoning_tokens,omitempty"`
+-	CostUSD         float64 `json:"cost_usd"`
++	Requests                 int     `json:"requests"`
++	InputTokens              int     `json:"input_tokens"`
++	OutputTokens             int     `json:"output_tokens"`
++	CacheCreationInputTokens int     `json:"cache_creation_input_tokens"`
++	CacheReadInputTokens     int     `json:"cache_read_input_tokens"`
++	CostUSD                  float64 `json:"cost_usd"`
+ }
+ 
+ // Add accumulates other into u.
+@@ -71,7 +65,6 @@ func (u *ModelUsage) Add(other ModelUsage) {
+ 	u.OutputTokens += other.OutputTokens
+ 	u.CacheCreationInputTokens += other.CacheCreationInputTokens
+ 	u.CacheReadInputTokens += other.CacheReadInputTokens
+-	u.ReasoningTokens += other.ReasoningTokens
+ 	u.CostUSD += other.CostUSD
+ }
+ 

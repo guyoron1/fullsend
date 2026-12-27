@@ -1,0 +1,164 @@
+diff --git a/.github/actions/install-fullsend-cli/action.yml b/.github/actions/install-fullsend-cli/action.yml
+index 24b4b639c..f02c0253b 100644
+--- a/.github/actions/install-fullsend-cli/action.yml
++++ b/.github/actions/install-fullsend-cli/action.yml
+@@ -83,14 +83,8 @@ runs:
+         WORKFLOW_REPOSITORY: ${{ inputs.workflow_repository }}
+         WORKFLOW_SHA: ${{ inputs.workflow_sha }}
+         GH_TOKEN: ${{ inputs.github_token }}
+-        # gh talks to github.com unless told otherwise; point it at the host
+-        # this job runs against, the only host github_token is valid for.
+-        GH_ENTERPRISE_TOKEN: ${{ inputs.github_token }}
+-        SERVER_URL: ${{ github.server_url }}
+       run: |
+         set -euo pipefail
+-        GH_HOST="${SERVER_URL#*://}"
+-        export GH_HOST="${GH_HOST%%/*}"
+         retry() {
+           local attempt=1 max=3 delay=5
+           local tmpout
+@@ -159,16 +153,12 @@ runs:
+         WORKFLOW_REPOSITORY: ${{ inputs.workflow_repository }}
+         TAG: ${{ steps.resolve-tag.outputs.tag }}
+         GH_TOKEN: ${{ inputs.github_token }}
+-        GH_ENTERPRISE_TOKEN: ${{ inputs.github_token }}
+-        SERVER_URL: ${{ github.server_url }}
+         RUNNER_OS: ${{ runner.os }}
+         RUNNER_ARCH: ${{ runner.arch }}
+         INSTALL_DIR: ${{ inputs.install_dir }}
+         ADD_TO_PATH: ${{ inputs.add_to_path }}
+       run: |
+         set -euo pipefail
+-        GH_HOST="${SERVER_URL#*://}"
+-        export GH_HOST="${GH_HOST%%/*}"
+         retry() {
+           local attempt=1 max=3 delay=5
+           while true; do
+@@ -216,18 +206,14 @@ runs:
+         GH_TOKEN: ${{ inputs.github_token }}
+         INSTALL_RELEASE_OUTCOME: ${{ steps.install-release.outcome }}
+         SOURCE_DIR: ${{ inputs.source_dir }}
+-        # Clone from the host this job runs against (github.com on github.com),
+-        # the only host github_token is valid for.
+-        SERVER_URL: ${{ github.server_url }}
+       run: |
+         set -euo pipefail
+-        SERVER_URL="${SERVER_URL%/}"
+         if [[ "${INSTALL_RELEASE_OUTCOME}" == "failure" ]]; then
+           echo "::warning::Release download failed; falling back to source build"
+         fi
+         echo "::add-mask::${GH_TOKEN}"
+         SRC="${SOURCE_DIR}"
+-        REMOTE="${SERVER_URL%%://*}://x-access-token:${GH_TOKEN}@${SERVER_URL#*://}/${WORKFLOW_REPOSITORY}.git"
++        REMOTE="https://x-access-token:${GH_TOKEN}@github.com/${WORKFLOW_REPOSITORY}.git"
+         echo "Cloning ${WORKFLOW_REPOSITORY} at ref: ${WORKFLOW_SHA}"
+         git init "${SRC}"
+         git -C "${SRC}" remote add origin "${REMOTE}"
+diff --git a/action.yml b/action.yml
+index f912b5f76..20bc1be5f 100644
+--- a/action.yml
++++ b/action.yml
+@@ -172,13 +172,8 @@ runs:
+       env:
+         VERSION: ${{ inputs.version }}
+         GH_TOKEN: ${{ inputs.github_token }}
+-        # REST API of the host this job runs against (api.github.com on
+-        # github.com). github_token is issued by that host, so it must not be
+-        # sent anywhere else.
+-        API_URL: ${{ github.api_url }}
+       run: |
+         set -euo pipefail
+-        API_URL="${API_URL%/}"
+ 
+         # retry_curl: retry a curl command up to MAX_ATTEMPTS times with exponential backoff.
+         # Usage: retry_curl [curl args...]
+@@ -226,9 +221,9 @@ runs:
+           TAG="$(retry_curl -fsSL \
+             -H "Accept: application/vnd.github+json" \
+             -H "Authorization: Bearer ${GH_TOKEN}" \
+-            "${API_URL}/repos/fullsend-ai/fullsend/releases/latest" | jq -r '.tag_name')"
++            "https://api.github.com/repos/fullsend-ai/fullsend/releases/latest" | jq -r '.tag_name')"
+           if [[ -z "${TAG}" || "${TAG}" == "null" ]]; then
+-            echo "::error::Could not resolve latest release tag from ${API_URL}/repos/fullsend-ai/fullsend"
++            echo "::error::Could not resolve latest release tag"
+             exit 1
+           fi
+           VERSION="${TAG}"
+@@ -241,7 +236,7 @@ runs:
+           commit_sha=$(retry_curl -fsSL \
+             -H "Accept: application/vnd.github+json" \
+             -H "Authorization: Bearer ${GH_TOKEN}" \
+-            "${API_URL}/repos/fullsend-ai/fullsend/git/tags/${VERSION}" 2>/dev/null \
++            "https://api.github.com/repos/fullsend-ai/fullsend/git/tags/${VERSION}" 2>/dev/null \
+             | jq -r '.object.sha // empty') || true
+           if [[ -n "${commit_sha}" ]]; then
+             echo "Dereferenced annotated tag object ${VERSION:0:12} to commit ${commit_sha:0:12}"
+@@ -259,7 +254,7 @@ runs:
+             resp=$(retry_curl -fsSL \
+               -H "Accept: application/vnd.github+json" \
+               -H "Authorization: Bearer ${GH_TOKEN}" \
+-              "${API_URL}/repos/fullsend-ai/fullsend/tags?per_page=100&page=${page}") \
++              "https://api.github.com/repos/fullsend-ai/fullsend/tags?per_page=100&page=${page}") \
+               || { echo "::warning::Tag lookup failed on page ${page}; skipping SHA-to-tag resolution"; break; }
+             match=$(echo "${resp}" | jq -r --arg sha "${VERSION}" \
+               '.[] | select(.commit.sha == $sha) | .name' \
+@@ -291,7 +286,7 @@ runs:
+         HTTP_STATUS="$(retry_curl -sL -o /dev/null -w "%{http_code}" \
+           -H "Accept: application/vnd.github+json" \
+           -H "Authorization: Bearer ${GH_TOKEN}" \
+-          "${API_URL}/repos/fullsend-ai/fullsend/releases/tags/${VERSION_URL}")"
++          "https://api.github.com/repos/fullsend-ai/fullsend/releases/tags/${VERSION_URL}")"
+ 
+         if [[ "${HTTP_STATUS}" == "200" ]]; then
+           echo "Found release ${VERSION_URL}; downloading pre-built binary"
+@@ -303,7 +298,7 @@ runs:
+           echo "install-method=source" >> "${GITHUB_OUTPUT}"
+           echo "source-ref=${VERSION}" >> "${GITHUB_OUTPUT}"
+         else
+-          echo "::error::Unexpected HTTP ${HTTP_STATUS} checking release ${VERSION_URL} at ${API_URL}/repos/fullsend-ai/fullsend; cannot proceed"
++          echo "::error::Unexpected HTTP ${HTTP_STATUS} checking release ${VERSION_URL}; cannot proceed"
+           exit 1
+         fi
+ 
+@@ -331,10 +326,8 @@ runs:
+         RUNNER_OS: ${{ runner.os }}
+         RUNNER_ARCH: ${{ runner.arch }}
+         GH_TOKEN: ${{ inputs.github_token }}
+-        SERVER_URL: ${{ github.server_url }}
+       run: |
+         set -euo pipefail
+-        SERVER_URL="${SERVER_URL%/}"
+ 
+         # retry_curl: retry a curl command up to MAX_ATTEMPTS times with exponential backoff.
+         # Usage: retry_curl [curl args...]
+@@ -374,7 +367,7 @@ runs:
+         esac
+ 
+         ASSET_NAME="fullsend_${VERSION_ASSET}_${os}_${arch}.tar.gz"
+-        URL="${SERVER_URL}/fullsend-ai/fullsend/releases/download/${VERSION_URL}/${ASSET_NAME}"
++        URL="https://github.com/fullsend-ai/fullsend/releases/download/${VERSION_URL}/${ASSET_NAME}"
+ 
+         echo "Downloading from: ${URL}"
+         retry_curl -fsSL "${URL}" -o "/tmp/${ASSET_NAME}"
+@@ -390,12 +383,8 @@ runs:
+         SOURCE_REF: ${{ steps.detect.outputs.source-ref || steps.detect.outputs.version-url }}
+         GH_TOKEN: ${{ inputs.github_token }}
+         DOWNLOAD_OUTCOME: ${{ steps.download-release.outcome }}
+-        # Clone from the host this job runs against (github.com on github.com),
+-        # the only host github_token is valid for.
+-        SERVER_URL: ${{ github.server_url }}
+       run: |
+         set -euo pipefail
+-        SERVER_URL="${SERVER_URL%/}"
+ 
+         # retry_git: retry a git command up to max_attempts times with exponential
+         # backoff for transient errors (e.g. HTTP 403/5xx). Permanent failures
+@@ -435,7 +424,7 @@ runs:
+         fi
+         echo "::add-mask::${GH_TOKEN}"
+         SRC="${RUNNER_TEMP}/fullsend-src"
+-        REMOTE="${SERVER_URL%%://*}://x-access-token:${GH_TOKEN}@${SERVER_URL#*://}/fullsend-ai/fullsend.git"
++        REMOTE="https://x-access-token:${GH_TOKEN}@github.com/fullsend-ai/fullsend.git"
+         echo "Cloning fullsend at ref: ${SOURCE_REF}"
+         git init "${SRC}"
+         git -C "${SRC}" remote add origin "${REMOTE}"

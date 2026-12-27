@@ -1,0 +1,13 @@
+diff --git a/internal/scaffold/fullsend-repo/templates/shim-per-repo.yaml b/internal/scaffold/fullsend-repo/templates/shim-per-repo.yaml
+index 2f68c6545..1204f329c 100644
+--- a/internal/scaffold/fullsend-repo/templates/shim-per-repo.yaml
++++ b/internal/scaffold/fullsend-repo/templates/shim-per-repo.yaml
+@@ -37,7 +37,7 @@ name: fullsend
+ 
+ on:
+   issues:
+-    types: [opened, edited, labeled]
++    types: [labeled]
+   issue_comment:
+     types: [created]
+   pull_request:

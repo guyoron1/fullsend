@@ -1,0 +1,57 @@
+diff --git a/.github/workflows/reusable-dispatch.yml b/.github/workflows/reusable-dispatch.yml
+index 0e3d5e984..297c65ecd 100644
+--- a/.github/workflows/reusable-dispatch.yml
++++ b/.github/workflows/reusable-dispatch.yml
+@@ -1603,8 +1603,7 @@ jobs:
+           fi
+           # An enabled entry may omit source when it only tunes a built-in
+           # agent by name (runtime/model/effort/subagents, ADR 0091; trigger,
+-          # #8726; a non-empty harness: block, ADR 0162; or a non-empty
+-          # entities: binding), the settings
++          # #8726; a non-empty harness: block, ADR 0162), the settings
+           # config.AgentEntry.HasSettings counts. A blank trigger counts as
+           # unset, as on the Go side. trigger is checked for null explicitly:
+           # `//` would also replace an unquoted false, which Go reads as the
+@@ -1613,10 +1612,8 @@ jobs:
+           # counts as unset. It runs per entry, so a bad merge key elsewhere
+           # in the file does not fail this check. A yq failure is reported;
+           # fullsend run validates the entries again.
+-          # TestValidateAgentsConfigStepTracksHasSettingsFields keeps this
+-          # mirrored predicate in parity with config.AgentEntry.HasSettings.
+           YQ_ERR=$(mktemp)
+-          BAD_SOURCE=$(yq '.agents[] | explode(.) | select(type == "!!map" and .enabled != false and (.source == null or .source == "") and (.runtime == null and .model == null and .effort == null and .subagents == null and ((.trigger == null) or (.trigger | tostring | test("^\\s*$"))) and (((.harness | type) != "!!map") or ((.harness | length) == 0)) and (((.entities | type) != "!!map") or ((.entities | length) == 0)))) | ((.enabled // "unset") | tostring) + " " + ((.name // "") | downcase)' .fullsend/config.yaml 2>"$YQ_ERR") || {
++          BAD_SOURCE=$(yq '.agents[] | explode(.) | select(type == "!!map" and .enabled != false and (.source == null or .source == "") and (.runtime == null and .model == null and .effort == null and .subagents == null and ((.trigger == null) or (.trigger | tostring | test("^\\s*$"))) and (((.harness | type) != "!!map") or ((.harness | length) == 0)))) | ((.enabled // "unset") | tostring) + " " + ((.name // "") | downcase)' .fullsend/config.yaml 2>"$YQ_ERR") || {
+             echo "::warning::yq failed checking agent entries without a source — see logs"
+             cat "$YQ_ERR" >&2
+             BAD_SOURCE=""
+@@ -1628,7 +1625,7 @@ jobs:
+           # entry without a name is named after its source file.
+           BASE_ENTRIES=""
+           if [[ -n "$BAD_SOURCE" && -f .fullsend/config.base.yaml ]]; then
+-            BASE_ENTRIES=$(yq '.agents[] | explode(.) | ((select(type == "!!str") | "complete " + (sub("#[^#]*$", "") | sub("^.*/", "") | sub("\\.[^.]*$", "") | downcase)), (select(type == "!!map") | select(((.source // "") != "") or .runtime != null or .model != null or .effort != null or .subagents != null or ((.trigger != null) and ((.trigger | tostring | test("^\\s*$")) | not)) or (((.harness | type) == "!!map") and ((.harness | length) > 0)) or (((.entities | type) == "!!map") and ((.entities | length) > 0))) | "complete " + ((.name // .source) | sub("#[^#]*$", "") | sub("^.*/", "") | sub("\\.[^.]*$", "") | downcase)), (select(type == "!!map") | select(.enabled == false) | "off " + ((.name // "") | downcase)))' .fullsend/config.base.yaml 2>"$YQ_ERR") || {
++            BASE_ENTRIES=$(yq '.agents[] | explode(.) | ((select(type == "!!str") | "complete " + (sub("#[^#]*$", "") | sub("^.*/", "") | sub("\\.[^.]*$", "") | downcase)), (select(type == "!!map") | select(((.source // "") != "") or .runtime != null or .model != null or .effort != null or .subagents != null or ((.trigger != null) and ((.trigger | tostring | test("^\\s*$")) | not)) or (((.harness | type) == "!!map") and ((.harness | length) > 0))) | "complete " + ((.name // .source) | sub("#[^#]*$", "") | sub("^.*/", "") | sub("\\.[^.]*$", "") | downcase)), (select(type == "!!map") | select(.enabled == false) | "off " + ((.name // "") | downcase)))' .fullsend/config.base.yaml 2>"$YQ_ERR") || {
+               echo "::warning::yq failed reading agent entries from config.base.yaml — see logs"
+               cat "$YQ_ERR" >&2
+               BAD_SOURCE=""
+@@ -1647,7 +1644,7 @@ jobs:
+             UNRESOLVED=1
+           done <<<"$BAD_SOURCE"
+           if [[ -n "$UNRESOLVED" ]]; then
+-            echo "::error::config.yaml: enabled agent entry without a source field (an entry with only a name must set runtime, model, effort, subagents, trigger, harness or entities to tune a built-in agent)"
++            echo "::error::config.yaml: enabled agent entry without a source field (an entry with only a name must set runtime, model, effort, subagents, trigger or harness to tune a built-in agent)"
+             exit 1
+           fi
+           DUPES_ENABLED=$(yq '.agents[] | select(type == "!!map" and .enabled != false) | (.name // "") | select(. != "") | downcase' .fullsend/config.yaml 2>/dev/null | sort | uniq -d)
+diff --git a/internal/config/config.go b/internal/config/config.go
+index 8b4bcef51..3e2852189 100644
+--- a/internal/config/config.go
++++ b/internal/config/config.go
+@@ -1040,7 +1040,7 @@ func validateAgentEntriesAt(agents []AgentEntry, positions []int, allowlist []st
+ 			// merge (the merged entry carries the parent's source), so by the
+ 			// time an entry reaches validation without one it must be built in.
+ 			if !entry.HasSettings() {
+-				return fmt.Errorf("agents[%d]: enabled agent entry must have a source (or, to tune a built-in agent, a name plus runtime, model, effort, subagents, trigger, harness or entities)", i)
++				return fmt.Errorf("agents[%d]: enabled agent entry must have a source (or, to tune a built-in agent, a name plus runtime, model, effort, subagents, trigger or harness)", i)
+ 			}
+ 			if entry.Name == "" {
+ 				return fmt.Errorf("agents[%d]: agent entry without a source must name the agent it tunes", i)

@@ -1,0 +1,13 @@
+diff --git a/.github/workflows/reusable-dispatch.yml b/.github/workflows/reusable-dispatch.yml
+index 0e3d5e984..442922353 100644
+--- a/.github/workflows/reusable-dispatch.yml
++++ b/.github/workflows/reusable-dispatch.yml
+@@ -2545,7 +2545,7 @@ jobs:
+ 
+           INSTRUCTION="none"
+           if [[ ! "${TRIGGER_SOURCE}" =~ \[bot\]$ ]]; then
+-            COMMENT_BODY="$(echo "${EVENT_PAYLOAD}" | jq -r '.comment.body // empty' | tr -d '\r')"
++            COMMENT_BODY="$(echo "${EVENT_PAYLOAD}" | jq -r '.comment.body // empty')"
+             if [[ -n "${COMMENT_BODY}" ]]; then
+               INSTRUCTION="${COMMENT_BODY#/fs-fix}"
+               INSTRUCTION="$(printf '%s\n' "${INSTRUCTION}" | sed 's/^[.,;:!?]*//')"

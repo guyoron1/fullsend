@@ -1,0 +1,289 @@
+diff --git a/internal/cli/run.go b/internal/cli/run.go
+index 13e2898b4..4291782af 100644
+--- a/internal/cli/run.go
++++ b/internal/cli/run.go
+@@ -6610,7 +6610,7 @@ func setupActionsVertexCredentials(ctx context.Context, provider string, printer
+ 			printer.StepWarn("Vertex credentials for sub-agents skipped: " + partialErr.Error())
+ 			failed = true
+ 		case inputsSet:
+-			cleanup, err := prepareActionsWIF(ctx, projectID, wifProvider, printer, setEnv)
++			cleanup, err := prepareActionsWIF(ctx, projectID, wifProvider, setEnv)
+ 			if err == nil {
+ 				printer.StepDone("Vertex credentials: prepared GitHub WIF (for Vertex sub-agents)")
+ 				return cleanup, false, nil
+@@ -6639,7 +6639,7 @@ func setupActionsVertexCredentials(ctx context.Context, provider string, printer
+ 		printer.StepDone("Vertex credentials: existing GOOGLE_APPLICATION_CREDENTIALS file")
+ 		return noop, false, nil
+ 	}
+-	cleanup, err = prepareActionsWIF(ctx, projectID, wifProvider, printer, setEnv)
++	cleanup, err = prepareActionsWIF(ctx, projectID, wifProvider, setEnv)
+ 	if err != nil {
+ 		return nil, false, err
+ 	}
+@@ -6648,9 +6648,8 @@ func setupActionsVertexCredentials(ctx context.Context, provider string, printer
+ }
+ 
+ // prepareActionsWIF exchanges the job's OIDC token for Google credentials
+-// and exports the resulting environment for the rest of the run. Each retry
+-// of a transient GitHub OIDC failure is logged as a warning (#9317).
+-func prepareActionsWIF(ctx context.Context, projectID, wifProvider string, printer *ui.Printer, setEnv func(key, value string)) (func(), error) {
++// and exports the resulting environment for the rest of the run.
++func prepareActionsWIF(ctx context.Context, projectID, wifProvider string, setEnv func(key, value string)) (func(), error) {
+ 	env, cleanup, err := prepareGitHubWIF(ctx, vertexauth.Config{
+ 		ProjectID:                projectID,
+ 		WorkloadIdentityProvider: wifProvider,
+@@ -6658,9 +6657,6 @@ func prepareActionsWIF(ctx context.Context, projectID, wifProvider string, print
+ 		OIDCRequestToken:         os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
+ 		TempDir:                  os.Getenv("RUNNER_TEMP"),
+ 		OnSubjectToken:           maskActionsValue,
+-		OnRetry: func(attempt int, err error, delay time.Duration) {
+-			printer.StepWarn(fmt.Sprintf("GitHub OIDC token request attempt %d failed (%v); retrying in %s", attempt, err, delay))
+-		},
+ 	})
+ 	if err != nil {
+ 		return nil, err
+diff --git a/internal/inference/vertexauth/vertexauth.go b/internal/inference/vertexauth/vertexauth.go
+index f557e15aa..81439f2ce 100644
+--- a/internal/inference/vertexauth/vertexauth.go
++++ b/internal/inference/vertexauth/vertexauth.go
+@@ -5,8 +5,8 @@ package vertexauth
+ import (
+ 	"context"
+ 	"encoding/json"
+-	"errors"
+ 	"fmt"
++	"io"
+ 	"net"
+ 	"net/http"
+ 	"net/url"
+@@ -17,8 +17,6 @@ import (
+ 	"sync"
+ 	"time"
+ 
+-	"github.com/fullsend-ai/fullsend/internal/oidcfetch"
+-	"github.com/fullsend-ai/fullsend/internal/retry"
+ 	"golang.org/x/oauth2"
+ 	"golang.org/x/oauth2/google"
+ )
+@@ -28,6 +26,7 @@ const (
+ 	cloudPlatformScope = "https://www.googleapis.com/auth/cloud-platform"
+ 	subjectTokenType   = "urn:ietf:params:oauth:token-type:jwt"
+ 	sandboxTokenPath   = "/sandbox/workspace/.gcp-oidc-token"
++	maxResponseBytes   = 1 << 20
+ 	httpTimeout        = 30 * time.Second
+ 	oidcHostSuffix     = ".actions.githubusercontent.com"
+ )
+@@ -46,24 +45,13 @@ type Config struct {
+ 	// OnSubjectToken, when set, receives the fetched GitHub OIDC token so
+ 	// the caller can mask it in its log before the token is used.
+ 	OnSubjectToken func(token string)
+-	// OnRetry, when set, is called before each retry of the GitHub OIDC
+-	// token request with the failed attempt's number (starting at 1), its
+-	// error, and the backoff before the next attempt, so the caller can
+-	// make retries visible in its log.
+-	OnRetry func(attempt int, err error, delay time.Duration)
+ }
+ 
+ type prepareOptions struct {
+ 	stsEndpoint string
+ 	httpClient  *http.Client
+-	// oidcRetry overrides defaultOIDCRetry when its maxAttempts is positive.
+-	oidcRetry retry.Policy
+ }
+ 
+-// defaultOIDCRetry is the retry policy for the GitHub OIDC token request:
+-// the schedule shared with the mint client (see oidcfetch.DefaultRetryPolicy).
+-var defaultOIDCRetry = oidcfetch.DefaultRetryPolicy
+-
+ type oidcResponse struct {
+ 	Value string `json:"value"`
+ }
+@@ -134,11 +122,7 @@ func prepareGitHubWIF(ctx context.Context, cfg Config, opts prepareOptions) (map
+ 	if err != nil {
+ 		return nil, nil, fmt.Errorf("preparing GitHub OIDC request: %w", err)
+ 	}
+-	policy := opts.oidcRetry
+-	if policy.MaxAttempts <= 0 {
+-		policy = defaultOIDCRetry
+-	}
+-	subjectToken, tokenJSON, err := fetchOIDCTokenWithRetry(ctx, client, oidcURL, cfg.OIDCRequestToken, policy, cfg.OnRetry)
++	subjectToken, tokenJSON, err := fetchOIDCToken(ctx, client, oidcURL, cfg.OIDCRequestToken)
+ 	if err != nil {
+ 		return nil, nil, err
+ 	}
+@@ -266,45 +250,26 @@ func requireGitHubOIDCURL(raw string) error {
+ 	return nil
+ }
+ 
+-// fetchOIDCTokenWithRetry calls fetchOIDCToken under the shared retry
+-// engine until it succeeds, fails with a non-retryable error, or p is
+-// exhausted. Transport errors, mid-body read failures, 429 and 5xx
+-// responses are retried; other 4xx and invalid responses fail at once.
+-// onRetry, when non-nil, is called before each backoff with the failed
+-// attempt's number (starting at 1), its error, and the delay.
+-func fetchOIDCTokenWithRetry(ctx context.Context, client *http.Client, endpoint, requestToken string, p retry.Policy, onRetry func(int, error, time.Duration)) (string, []byte, error) {
+-	var token string
+-	var tokenJSON []byte
+-	failed := 0
+-	if onRetry != nil {
+-		p.Notify = func(err error, delay time.Duration) {
+-			failed++
+-			onRetry(failed, err, delay)
+-		}
++func fetchOIDCToken(ctx context.Context, client *http.Client, endpoint, requestToken string) (string, []byte, error) {
++	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
++	if err != nil {
++		return "", nil, fmt.Errorf("creating GitHub OIDC request: %w", err)
+ 	}
+-	_, err := retry.Do(ctx, p, func() error {
+-		var ferr error
+-		token, tokenJSON, ferr = fetchOIDCToken(ctx, client, endpoint, requestToken)
+-		return ferr
+-	})
++	req.Header.Set("Authorization", "Bearer "+requestToken)
++	resp, err := client.Do(req)
+ 	if err != nil {
+-		return "", nil, err
++		return "", nil, fmt.Errorf("requesting GitHub OIDC token failed")
+ 	}
+-	return token, tokenJSON, nil
+-}
+-
+-// fetchOIDCToken makes a single GitHub OIDC token request through
+-// oidcfetch.Get, which marks transient failures retry.Retryable. Error text
+-// never includes the response body or the request token.
+-func fetchOIDCToken(ctx context.Context, client *http.Client, endpoint, requestToken string) (string, []byte, error) {
+-	body, err := oidcfetch.Get(ctx, client, endpoint, "Bearer "+requestToken, 0)
++	defer resp.Body.Close()
++	if resp.StatusCode != http.StatusOK {
++		return "", nil, fmt.Errorf("GitHub OIDC endpoint returned HTTP %d", resp.StatusCode)
++	}
++	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+ 	if err != nil {
+-		var urlErr *url.Error
+-		if errors.As(err, &urlErr) {
+-			// A transport error embeds the request URL; keep only the cause.
+-			err = retry.Retryable(fmt.Errorf("requesting GitHub OIDC token failed: %w", urlErr.Err))
+-		}
+-		return "", nil, err
++		return "", nil, fmt.Errorf("reading GitHub OIDC response failed")
++	}
++	if len(body) > maxResponseBytes {
++		return "", nil, fmt.Errorf("GitHub OIDC response exceeds %d bytes", maxResponseBytes)
+ 	}
+ 	var response oidcResponse
+ 	if err := json.Unmarshal(body, &response); err != nil || response.Value == "" {
+diff --git a/internal/mintclient/mintclient.go b/internal/mintclient/mintclient.go
+index d5a3a2654..88beb68ed 100644
+--- a/internal/mintclient/mintclient.go
++++ b/internal/mintclient/mintclient.go
+@@ -323,12 +323,31 @@ var retryBaseDelay = time.Second
+ // before giving up on retryable (5xx or transport) failures.
+ const callMintMaxAttempts = 5
+ 
+-// oidcRetry is the retry policy for fetching the GitHub Actions OIDC JWT:
+-// the schedule shared with the Vertex credential setup (see
+-// oidcfetch.DefaultRetryPolicy). A variable so tests can shorten the window.
+-// withBaseDelay replaces its BaseDelay with retryBaseDelay when the policy is
+-// used, so tests can shorten the backoff.
+-var oidcRetry = oidcfetch.DefaultRetryPolicy
++// oidcRetry is the retry policy for fetching the GitHub Actions OIDC JWT.
++// The token endpoint has been seen returning 503s for about a minute at a
++// time (#8276), so retries span roughly that long instead of the few
++// seconds callMint's schedule gives. The window is what ends retries:
++// with fast failures, attempts start at 0, 1, 3, 7, 15, 23, ..., 55 and a
++// final one at 60s (11 attempts); with attempts that each take ~10s it is
++// about 5 attempts over ~65s. MaxAttempts sits above the 11 the window
++// allows, and above the ~19 that minimum jitter on every delay would fit in
++// the window, as a backstop for when retryBaseDelay is zero (tests). A
++// variable so tests can shorten the window. BaseDelay is left zero here;
++// withBaseDelay fills it in from retryBaseDelay when the policy is used.
++// The delays are jittered into [d/2, d] (retry.HalfJitter, shared with the
++// CLI's OIDC refresh, which GETs the same endpoint) so concurrent runs do
++// not retry the same outage in lockstep (#10189). Jitter only shortens a
++// delay, so attempts start earlier, never later, and the window still
++// bounds the total; the schedule above is the unjittered one, and MaxAttempts
++// leaves room for every delay to draw the minimum, so the window still ends
++// the retries. Tests that need a deterministic schedule clear Jitter on a
++// copy of the policy.
++var oidcRetry = retry.Policy{
++	MaxAttempts: 20,
++	MaxDelay:    8 * time.Second,
++	Window:      60 * time.Second,
++	Jitter:      retry.HalfJitter,
++}
+ 
+ // withBaseDelay returns p with its backoff starting at retryBaseDelay, a
+ // variable so tests can shorten the backoff.
+diff --git a/internal/oidcfetch/oidcfetch.go b/internal/oidcfetch/oidcfetch.go
+index 8f85cc722..63a1e502f 100644
+--- a/internal/oidcfetch/oidcfetch.go
++++ b/internal/oidcfetch/oidcfetch.go
+@@ -12,7 +12,6 @@ import (
+ 	"io"
+ 	"net/http"
+ 	"strings"
+-	"time"
+ 
+ 	"github.com/fullsend-ai/fullsend/internal/retry"
+ )
+@@ -20,26 +19,6 @@ import (
+ // maxBody bounds how much of a response is read.
+ const maxBody = 64 * 1024
+ 
+-// DefaultRetryPolicy is the retry schedule for fetching a GitHub Actions
+-// OIDC token that the mint client and the Vertex credential setup share
+-// (#8276, #9274): GitHub's OIDC endpoint has been seen returning 503s for
+-// about a minute at a time, so retries span roughly that long. Backoff
+-// starts at 1s and doubles to an 8s cap, and no new attempt starts more than
+-// 60s after the first. With fast failures and no jitter, attempts start at
+-// 0, 1, 3, 7, 15, 23, ..., 55 and a final one at 60s. Delays are jittered
+-// into [d/2, d] (retry.HalfJitter) so concurrent jobs do not retry an
+-// outage in lockstep. MaxAttempts sits above the ~19 attempts that minimum
+-// jitter on every delay would fit in the window, so the window, not the
+-// attempt count, ends the retries. Callers that need a deterministic or
+-// faster schedule (tests) override fields on a copy.
+-var DefaultRetryPolicy = retry.Policy{
+-	MaxAttempts: 20,
+-	BaseDelay:   time.Second,
+-	MaxDelay:    8 * time.Second,
+-	Window:      60 * time.Second,
+-	Jitter:      retry.HalfJitter,
+-}
+-
+ // HTTPDoer abstracts http.Client for testability.
+ type HTTPDoer interface {
+ 	Do(req *http.Request) (*http.Response, error)
+@@ -56,8 +35,7 @@ type HTTPDoer interface {
+ // are appended, so a caller that wants the endpoint's explanation in its
+ // error text gets it; otherwise the body is left out. If reading a non-200
+ // body fails, that read error is wrapped too, so errors.Is still sees a
+-// context cancellation or deadline. A 200 body longer than maxBody bytes is
+-// rejected with a plain (not retryable) error rather than truncated.
++// context cancellation or deadline.
+ func Get(ctx context.Context, client HTTPDoer, url, authorization string, excerptLen int) ([]byte, error) {
+ 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+ 	if err != nil {
+@@ -71,11 +49,7 @@ func Get(ctx context.Context, client HTTPDoer, url, authorization string, excerp
+ 	}
+ 	defer resp.Body.Close()
+ 
+-	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
+-	oversized := len(body) > maxBody
+-	if oversized {
+-		body = body[:maxBody]
+-	}
++	body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxBody))
+ 
+ 	if resp.StatusCode != http.StatusOK {
+ 		msg := fmt.Sprintf("OIDC endpoint returned HTTP %d", resp.StatusCode)
+@@ -93,9 +67,6 @@ func Get(ctx context.Context, client HTTPDoer, url, authorization string, excerp
+ 		}
+ 		return nil, err
+ 	}
+-	if oversized {
+-		return nil, fmt.Errorf("OIDC response exceeds %d bytes", maxBody)
+-	}
+ 	if readErr != nil {
+ 		return nil, retry.Retryable(fmt.Errorf("reading OIDC token response: %w", readErr))
+ 	}
