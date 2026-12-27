@@ -62,6 +62,8 @@ Feature: Fix dispatch honours actor roles and the review bot identity
       | Emit review JSON | write_fixture | output/agent-result.json, fixtures/review/comment.json |
     When the write actor opens a pull request
     Then the harness "review" workflow completes successfully
+    When the pull request is labeled "fullsend-fix"
+    Then the harness dispatch completes with an empty matrix
     Given a dummy agent that would:
       | description          | op            | args                                                           |
       | Emit request-changes | write_fixture | output/agent-result.json, fixtures/review/request-changes.json |
