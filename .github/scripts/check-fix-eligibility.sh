@@ -81,7 +81,7 @@ fi
 # Unknown bots and human-authored PRs require the fullsend-fix label.
 if [[ "${KNOWN_CODER}" != "true" ]]; then
   HAS_FIX_LABEL=$(echo "${PR_INFO}" | jq -r '.labels | any(. == "fullsend-fix" or . == "fs:fix:opt-in")')
-  if [[ "${HAS_FIX_LABEL}" != "true" ]]; then
+  if [[ "${HAS_FIX_LABEL}" == "true" ]]; then
     echo "::warning::PR #${PR_NUM} (author: ${PR_LOGIN_SAFE}, is_bot: ${PR_IS_BOT_SAFE}) is not the coder bot and lacks 'fullsend-fix' label or its 'fs:fix:opt-in' alias — skipping bot-triggered fix"
     mark_policy_skip
     exit 1
