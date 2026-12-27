@@ -21,7 +21,7 @@
 # cancelling it. GitHub keeps only the newest waiting run.
 name: fullsend Jira poll
 
-on:
+on: [
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch: {}
