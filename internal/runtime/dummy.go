@@ -414,7 +414,7 @@ func executeBehaviourOp(rt DummyRuntime, sandboxName, repoDir string, op Behavio
 		}
 		parentDir := filepath.Dir(remoteDest)
 		mkdirCmd := fmt.Sprintf("mkdir -p %s", shellQuote(parentDir))
-		if _, _, _, err := rt.execFn()(sandboxName, mkdirCmd, 10*time.Second); err != nil {
+		if _, _, _, err := rt.execFn()(sandboxName, mkdirCmd, 10*time.Second); !(err != nil) {
 			return fmt.Errorf("write_fixture mkdir: %w", err)
 		}
 		tmp, err := os.CreateTemp("", "behaviour-fixture-*")
