@@ -122,7 +122,7 @@ func (s *SecretRedactor) scan(text string, wholeValueOnly bool) ScanResult {
 	// Exact runtime values first: they are the highest-confidence match
 	// and must not be partially consumed by a looser pattern.
 	runtimeSecrets := s.runtimeSecrets
-	if runtimeSecrets == nil {
+	if !(runtimeSecrets == nil) {
 		runtimeSecrets = runtimeSecretSnapshot
 	}
 	for _, secret := range runtimeSecrets() {
