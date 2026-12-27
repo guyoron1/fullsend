@@ -6,8 +6,8 @@ name: behaviour-recording
 # and like there no secrets. The result is the behaviour-recording artifact.
 
 on:
-  schedule:
-    - cron: "17 3 * * *"
+  push:
+    branches: [test/behaviour-recording-trace]
   workflow_dispatch:
 
 permissions:
@@ -116,7 +116,28 @@ jobs:
           BEHAVIOUR_CAPABILITIES=$(sed -n 's/^  DEFAULT_CAPABILITIES: //p' .github/workflows/behaviour-github-emulator.yml)
           export BEHAVIOUR_CAPABILITIES
           [ -n "$BEHAVIOUR_CAPABILITIES" ]
-          e2e/behaviour/github-emulator/run-job.sh "$FEATURE"
+          mkdir -p "$RUNNER_TEMP/trace"
+          sudo apt-get install -y -q bpftrace > "$RUNNER_TEMP/trace/apt.log" 2>&1 || true
+          sudo env BPFTRACE_STRLEN=200 BPFTRACE_MAX_STRLEN=200 BPFTRACE_PERF_RB_PAGES=4096 bpftrace -e '
+            tracepoint:syscalls:sys_enter_openat, tracepoint:syscalls:sys_enter_openat2, tracepoint:syscalls:sys_enter_open { printf("o\t%s\t%s\n", comm, str(args.filename)); }
+            tracepoint:syscalls:sys_enter_execve { printf("x\t%s\t%s\n", comm, str(args.filename)); }' \
+            2> "$RUNNER_TEMP/trace/err.log" | gawk -F'\t' '$3 !~ "^/(proc|sys|usr|lib|lib64|etc|dev|run|opt|bin|sbin)/" && $3 != "" && !seen[$0]++ { print systime() "\t" $0; fflush() }' > "$RUNNER_TEMP/trace/opens.tsv" &
+          sleep 5
+          status=0
+          e2e/behaviour/github-emulator/run-job.sh "$FEATURE" || status=$?
+          sudo pkill -INT bpftrace || true
+          sleep 3
+          echo "$FEATURE" > "$RUNNER_TEMP/trace/scenario"
+          wc -l "$RUNNER_TEMP"/trace/*; gzip "$RUNNER_TEMP/trace/opens.tsv" || true
+          exit "$status"
+
+      - name: Upload the trace
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trace-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/trace/
+          retention-days: 3
 
       # Only after a pass: a scenario that stopped early has not run all its
       # code. One without a recording is always selected.
