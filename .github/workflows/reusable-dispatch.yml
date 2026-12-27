@@ -1603,8 +1603,7 @@ jobs:
           fi
           # An enabled entry may omit source when it only tunes a built-in
           # agent by name (runtime/model/effort/subagents, ADR 0091; trigger,
-          # #8726; a non-empty harness: block, ADR 0162; or a non-empty
-          # entities: binding), the settings
+          # #8726; a non-empty harness: block, ADR 0162), the settings
           # config.AgentEntry.HasSettings counts. A blank trigger counts as
           # unset, as on the Go side. trigger is checked for null explicitly:
           # `//` would also replace an unquoted false, which Go reads as the
@@ -1613,10 +1612,8 @@ jobs:
           # counts as unset. It runs per entry, so a bad merge key elsewhere
           # in the file does not fail this check. A yq failure is reported;
           # fullsend run validates the entries again.
-          # TestValidateAgentsConfigStepTracksHasSettingsFields keeps this
-          # mirrored predicate in parity with config.AgentEntry.HasSettings.
           YQ_ERR=$(mktemp)
-          BAD_SOURCE=$(yq '.agents[] | explode(.) | select(type == "!!map" and .enabled != false and (.source == null or .source == "") and (.runtime == null and .model == null and .effort == null and .subagents == null and ((.trigger == null) or (.trigger | tostring | test("^\\s*$"))) and (((.harness | type) != "!!map") or ((.harness | length) == 0)) and (((.entities | type) != "!!map") or ((.entities | length) == 0)))) | ((.enabled // "unset") | tostring) + " " + ((.name // "") | downcase)' .fullsend/config.yaml 2>"$YQ_ERR") || {
+          BAD_SOURCE=$(yq '.agents[] | explode(.) | select(type == "!!map" and .enabled != false and (.source == null or .source == "") and (.runtime == null and .model == null and .effort == null and .subagents == null and ((.trigger == null) or (.trigger | tostring | test("^\\s*$"))) and (((.harness | type) != "!!map") or ((.harness | length) == 0)))) | ((.enabled // "unset") | tostring) + " " + ((.name // "") | downcase)' .fullsend/config.yaml 2>"$YQ_ERR") || {
             echo "::warning::yq failed checking agent entries without a source — see logs"
             cat "$YQ_ERR" >&2
             BAD_SOURCE=""
@@ -1628,7 +1625,7 @@ jobs:
           # entry without a name is named after its source file.
           BASE_ENTRIES=""
           if [[ -n "$BAD_SOURCE" && -f .fullsend/config.base.yaml ]]; then
-            BASE_ENTRIES=$(yq '.agents[] | explode(.) | ((select(type == "!!str") | "complete " + (sub("#[^#]*$", "") | sub("^.*/", "") | sub("\\.[^.]*$", "") | downcase)), (select(type == "!!map") | select(((.source // "") != "") or .runtime != null or .model != null or .effort != null or .subagents != null or ((.trigger != null) and ((.trigger | tostring | test("^\\s*$")) | not)) or (((.harness | type) == "!!map") and ((.harness | length) > 0)) or (((.entities | type) == "!!map") and ((.entities | length) > 0))) | "complete " + ((.name // .source) | sub("#[^#]*$", "") | sub("^.*/", "") | sub("\\.[^.]*$", "") | downcase)), (select(type == "!!map") | select(.enabled == false) | "off " + ((.name // "") | downcase)))' .fullsend/config.base.yaml 2>"$YQ_ERR") || {
+            BASE_ENTRIES=$(yq '.agents[] | explode(.) | ((select(type == "!!str") | "complete " + (sub("#[^#]*$", "") | sub("^.*/", "") | sub("\\.[^.]*$", "") | downcase)), (select(type == "!!map") | select(((.source // "") != "") or .runtime != null or .model != null or .effort != null or .subagents != null or ((.trigger != null) and ((.trigger | tostring | test("^\\s*$")) | not)) or (((.harness | type) == "!!map") and ((.harness | length) > 0))) | "complete " + ((.name // .source) | sub("#[^#]*$", "") | sub("^.*/", "") | sub("\\.[^.]*$", "") | downcase)), (select(type == "!!map") | select(.enabled == false) | "off " + ((.name // "") | downcase)))' .fullsend/config.base.yaml 2>"$YQ_ERR") || {
               echo "::warning::yq failed reading agent entries from config.base.yaml — see logs"
               cat "$YQ_ERR" >&2
               BAD_SOURCE=""
@@ -1647,7 +1644,7 @@ jobs:
             UNRESOLVED=1
           done <<<"$BAD_SOURCE"
           if [[ -n "$UNRESOLVED" ]]; then
-            echo "::error::config.yaml: enabled agent entry without a source field (an entry with only a name must set runtime, model, effort, subagents, trigger, harness or entities to tune a built-in agent)"
+            echo "::error::config.yaml: enabled agent entry without a source field (an entry with only a name must set runtime, model, effort, subagents, trigger or harness to tune a built-in agent)"
             exit 1
           fi
           DUPES_ENABLED=$(yq '.agents[] | select(type == "!!map" and .enabled != false) | (.name // "") | select(. != "") | downcase' .fullsend/config.yaml 2>/dev/null | sort | uniq -d)
@@ -1899,7 +1896,7 @@ jobs:
           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
           if [[ ! -f "${script}" ]]; then
             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
+            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
               printf '%s' "${encoded}" | base64 --decode > "${script}"
               chmod +x "${script}"
             else
@@ -2075,7 +2072,7 @@ jobs:
           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
           if [[ ! -f "${script}" ]]; then
             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
+            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
               printf '%s' "${encoded}" | base64 --decode > "${script}"
               chmod +x "${script}"
             else
@@ -2387,7 +2384,7 @@ jobs:
           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
           if [[ ! -f "${script}" ]]; then
             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
+            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
               printf '%s' "${encoded}" | base64 --decode > "${script}"
               chmod +x "${script}"
             else
@@ -2696,7 +2693,7 @@ jobs:
           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
           if [[ ! -f "${script}" ]]; then
             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
+            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
               printf '%s' "${encoded}" | base64 --decode > "${script}"
               chmod +x "${script}"
             else
@@ -2881,7 +2878,7 @@ jobs:
           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
           if [[ ! -f "${script}" ]]; then
             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
+            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
               printf '%s' "${encoded}" | base64 --decode > "${script}"
               chmod +x "${script}"
             else
@@ -3013,7 +3010,7 @@ jobs:
           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
           if [[ ! -f "${script}" ]]; then
             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
+            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
               printf '%s' "${encoded}" | base64 --decode > "${script}"
               chmod +x "${script}"
             else
@@ -3230,7 +3227,7 @@ jobs:
           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
           if [[ ! -f "${script}" ]]; then
             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
+            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
               printf '%s' "${encoded}" | base64 --decode > "${script}"
               chmod +x "${script}"
             else
@@ -3530,7 +3527,7 @@ jobs:
           [[ -f "${script}" ]] || script=".fullsend/.defaults/.github/scripts/report-agent-startup-failure.sh"
           if [[ ! -f "${script}" ]]; then
             script="${RUNNER_TEMP}/fullsend-agent-startup-failure.sh"
-            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ (github.event_name == 'pull_request' && job.workflow_sha == github.sha && github.event.pull_request.base.sha || job.workflow_sha) }}" --jq .content)"; then
+            if encoded="$(gh api "repos/${{ job.workflow_repository }}/contents/.github/scripts/report-agent-startup-failure.sh?ref=${{ job.workflow_sha }}" --jq .content)"; then
               printf '%s' "${encoded}" | base64 --decode > "${script}"
               chmod +x "${script}"
             else
