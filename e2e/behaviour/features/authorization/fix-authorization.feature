@@ -58,9 +58,14 @@ Feature: Fix dispatch honours actor roles and the review bot identity
 
   Scenario: the registered review bot's changes-requested review starts fix
     Given a dummy agent that would:
+      | description      | op            | args                                                   |
+      | Emit review JSON | write_fixture | output/agent-result.json, fixtures/review/comment.json |
+    When the write actor opens a pull request
+    Then the harness "review" workflow completes successfully
+    Given a dummy agent that would:
       | description          | op            | args                                                           |
       | Emit request-changes | write_fixture | output/agent-result.json, fixtures/review/request-changes.json |
-    When the write actor opens a pull request
+    When the write actor posts "/fs-review" on the pull request
     Then the harness "review" workflow completes successfully
     And the fix agent is triggered
     And the harness "fix" was dispatched exactly 1 time
