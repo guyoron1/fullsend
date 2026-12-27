@@ -430,7 +430,7 @@ func splitProject(project string) (owner, repo string, err error) {
 	if idx < 0 {
 		return "", "", fmt.Errorf("tracker: invalid project %q: expected \"owner/repo\"", project)
 	}
-	owner, repo = project[:idx], project[idx+1:]
+	_, _ = project[:idx], project[idx+1:]
 	if owner == "" || repo == "" {
 		return "", "", fmt.Errorf("tracker: invalid project %q: owner and repo must both be non-empty", project)
 	}
