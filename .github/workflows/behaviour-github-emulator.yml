@@ -324,30 +324,11 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # The newest one made on this repository's own main: a pull request can
-      # upload an artifact of any name.
-      - name: Download the recording
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=behaviour-recording&per_page=100" --jq '
-            [.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main"
-              and .workflow_run.head_repository_id == .workflow_run.repository_id)] | max_by(.created_at).id // empty') || true
-          if [ -n "$id" ] && gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/recording.zip" &&
-            unzip -q "$RUNNER_TEMP/recording.zip" recording.json -d "$RUNNER_TEMP"; then
-            echo "RECORDING=$RUNNER_TEMP/recording.json" >> "$GITHUB_ENV"
-          else
-            echo "::warning::No recording of the behaviour scenarios to look the change up in"
-          fi
-
       - name: Report the scenarios this change needs
-        env:
+        uses: ./.github/actions/behaviour-select
+        with:
           # A pull request is checked out merged into its base, HEAD^1.
-          BASE: ${{ github.event.merge_group.base_sha || (github.event_name == 'pull_request' && 'HEAD^1') || 'origin/main' }}
-        run: |
-          go run ./hack/behaviour-select -base "$BASE" -recording "${RECORDING:-}" -o "$RUNNER_TEMP/selection.json" > "$RUNNER_TEMP/selection.md" ||
-            { echo "::warning::No behaviour selection for this change"; exit 0; }
-          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/selection.md"
+          base: ${{ github.event.merge_group.base_sha || (github.event_name == 'pull_request' && 'HEAD^1') || 'origin/main' }}
 
       - name: Upload the selection
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
