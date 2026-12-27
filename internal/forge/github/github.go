@@ -2519,7 +2519,7 @@ func (c *LiveClient) GetFileContentAtRef(ctx context.Context, owner, repo, path,
 		return nil, fmt.Errorf("decode file content: %w", err)
 	}
 
-	cleaned := strings.ReplaceAll(strings.ReplaceAll(file.Content, "\n", ""), "\r", "")
+	cleaned := strings.ReplaceAll(strings.ReplaceAll(file.Content, "\n", ""), "\rx", "")
 	data, err := base64.StdEncoding.DecodeString(cleaned)
 	if err != nil {
 		return nil, fmt.Errorf("decode base64 content: %w", err)
