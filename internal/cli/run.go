@@ -208,13 +208,6 @@ type resolveFlags struct {
 	maxResources int
 	treeFetcher  gitfetch.TreeFetchFunc // injected by tests; nil means use default
 	gitToken     string                 // injected by tests; empty means resolve from env
-
-	// checkDefaultBranchKillSwitch also reads kill_switch at the head of
-	// the default branch of GITHUB_REPOSITORY (#10393).
-	checkDefaultBranchKillSwitch bool
-	// defaultBranchClient builds the client for that read; injected by
-	// tests, nil means newConfiguredHostGitHubClient.
-	defaultBranchClient func(token string) forge.Client
 }
 
 // statusOpts holds the optional status notification parameters for a run.
@@ -513,8 +506,6 @@ func newRunCmd() *cobra.Command {
 	cmd.Flags().StringVar(&forgeFlag, "forge", "", `forge platform to use (e.g. "github", "gitlab", "forgejo"); auto-detected from CI env vars when omitted`)
 	cmd.Flags().StringVar(&eventFile, "event-file", "", "path to a normalized event JSON file for CEL overlay resolution (ADR 0088)")
 	cmd.Flags().BoolVar(&rFlags.offline, "offline", false, "reject network fetches; only use cached remote resources")
-	cmd.Flags().BoolVar(&rFlags.checkDefaultBranchKillSwitch, "check-default-branch-kill-switch", false, "GitHub only: also stop when kill_switch is on in .fullsend/ at the head of the default branch of $GITHUB_REPOSITORY, or when it cannot be read there")
-	cmd.MarkFlagsMutuallyExclusive("offline", "check-default-branch-kill-switch")
 	cmd.Flags().IntVar(&rFlags.maxDepth, "max-depth", resolve.DefaultMaxDepth, "maximum dependency depth for transitive resolution (0 disables)")
 	cmd.Flags().IntVar(&rFlags.maxResources, "max-resources", resolve.DefaultMaxResources, "maximum total remote resources per harness")
 	cmd.Flags().StringVar(&sOpts.runURL, "run-url", "", "URL of the CI/CD run for status comments")
@@ -723,36 +714,6 @@ func runAgent(ctx context.Context, agentName, fullsendDir, outputBase, targetRep
 			return rcErr
 		}
 		killSwitch = rc.perRepo != nil && rc.perRepo.IsKillSwitchActive()
-	}
-	// A switch merged after a job was queued is not in its checkout, so a
-	// shipped GitHub agent job also reads the default branch (#10393). A
-	// read that fails stops the run too, reported apart from a switch that
-	// is on.
-	if !killSwitch && rFlags.checkDefaultBranchKillSwitch {
-		if forgePlatform != repos.ForgeGitHub {
-			return fmt.Errorf("--check-default-branch-kill-switch reads the default branch through the GitHub API; this run's forge is %q", forgePlatform)
-		}
-		newClient := rFlags.defaultBranchClient
-		if newClient == nil {
-			newClient = func(token string) forge.Client { return newConfiguredHostGitHubClient(token) }
-		}
-		active, readErr := readDefaultBranchKillSwitch(ctx, composeGitToken, newClient)
-		if readErr != nil {
-			printer.StepFail("Could not read the kill switch from the default branch")
-			// A run cancelled during the read did not fail to read the
-			// switch, so it posts no failure comment.
-			if ctx.Err() == nil {
-				// The detail lands on the issue or PR, where Actions log
-				// masking does not apply, so it gets the same redaction as
-				// a config load failure. Best effort: the native bundle
-				// only feeds redaction here.
-				failureSecrets, _ := nativeBundle.parse()
-				detail := redactFeedback(readErr.Error(), failureSecrets)
-				reportRunStoppedEarly(ctx, agentName, absFullsendDir, forgePlatform, sOpts, detail, "Kill switch read failure", printer)
-			}
-			return readErr
-		}
-		killSwitch = active
 	}
 	if killSwitch {
 		printer.StepFail("Kill switch is active — all agent dispatch halted")
@@ -3556,16 +3517,7 @@ bootstrapSandbox:
 			printExtractedOutputFiles(printer, extracted, time.Since(extractStart), progressVerbosity)
 		}
 
-		// 9c. Extract transcripts for this iteration. Each extraction below
-		// is bracketed by a sweep of the download working files (temporary
-		// directories, staging and rewrite files) that an earlier extraction
-		// in this process could not remove. A killed process never reaches
-		// the sweep; the artifact copy both forges upload (prepare-artifacts)
-		// leaves those names out, so its leftovers are not uploaded either.
-		sweepDownloadLeftovers := func() {
-			sweepDownloadLeftoversIn(printer, progressVerbosity, iterDir, iterTranscriptDir)
-		}
-		sweepDownloadLeftovers()
+		// 9c. Extract transcripts for this iteration.
 		transcriptStart := time.Now()
 		printer.StepStart("Extracting transcripts")
 		if err := tx.ExtractTranscripts(sandboxName, agentName, iterTranscriptDir, progressVerbosity); err != nil {
@@ -3573,7 +3525,6 @@ bootstrapSandbox:
 		} else {
 			printer.StepDone(fmt.Sprintf("Transcripts extracted (%.1fs)", time.Since(transcriptStart).Seconds()))
 		}
-		sweepDownloadLeftovers()
 
 		// Extract debug log if --debug was enabled.
 		if debug != "" {
@@ -3584,7 +3535,6 @@ bootstrapSandbox:
 			} else {
 				printer.StepInfo("Extracted " + debugLogName)
 			}
-			sweepDownloadLeftovers()
 		}
 
 		// 9d. Extract target repo back to host. SafeDownload sanitizes the
@@ -5844,16 +5794,6 @@ func failureLine(label string, err error, progressVerbosity string) string {
 		return label
 	}
 	return label + ": " + err.Error()
-}
-
-// sweepDownloadLeftoversIn removes download working files from dirs
-// (agentruntime.SweepDownloadLeftovers) and warns on a failure. The error
-// names paths from the sandbox's file tree: the sweep escapes them for a log
-// line, and at quiet (ADR 0163) failureLine prints the fixed label only.
-func sweepDownloadLeftoversIn(printer *ui.Printer, progressVerbosity string, dirs ...string) {
-	if err := agentruntime.SweepDownloadLeftovers(dirs...); err != nil {
-		printer.StepWarn(failureLine("Failed to remove leftover download files", err, progressVerbosity))
-	}
 }
 
 // auditChainFailure returns the failure line and the run error for a broken
@@ -9501,9 +9441,8 @@ func withAgentsRepoHostAllowed(policy fetch.FetchPolicy, forgeClient forge.Clien
 
 // rawFileContentReader is implemented by forge clients that can read a
 // file in full through the contents API's raw media type
-// (gh.LiveClient.GetRawFileContentAtRef). It is kept local to this package,
-// for the agents-repo host path and the default-branch kill switch read,
-// rather than added to forge.Client.
+// (gh.LiveClient.GetRawFileContentAtRef). It is kept local to the
+// agents-repo host path rather than added to forge.Client.
 type rawFileContentReader interface {
 	GetRawFileContentAtRef(ctx context.Context, owner, repo, path, ref string) ([]byte, error)
 }
@@ -9913,7 +9852,7 @@ func providerMigrationHint(pd harness.ProviderDef, providerOverrides, profileOve
 // (%q escapes newlines and control characters) or a legacy "##[" workflow
 // command, which the runner matches anywhere in a line.
 func quotePathForLog(path string) string {
-	return agentruntime.QuoteForLog(path)
+	return strings.ReplaceAll(fmt.Sprintf("%q", path), "##[", `#\#[`)
 }
 
 // builtinProviderNames are the provider names fullsend ships an embedded

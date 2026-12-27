@@ -588,15 +588,9 @@ func (r CodexRuntime) Run(ctx context.Context, params RunParams, printer *ui.Pri
 
 	cmd := buildCodexRunCommand(params, model, effort, hooksEnabled, digests)
 
-	// codex's stderr goes to the job log, or at quiet to the stderr file;
-	// mask credentials on the way (stderr_redact.go). codexStderrDrops stays
-	// outside so it counts its markers on the raw text. The flush is deferred
-	// after endAgentStderr, so it runs first, before the file is closed.
 	agentStderr, endAgentStderr := openAgentStderr(params, printer)
 	defer endAgentStderr()
-	stderrW := newStderrRedactingWriter(agentStderr)
-	defer func() { _ = stderrW.Flush() }()
-	stderr := &codexStderrDrops{w: stderrW}
+	stderr := &codexStderrDrops{w: agentStderr}
 	stdout, execCmd, cancel, err := sandbox.ExecStreamReader(ctx, params.SandboxName, cmd, params.Timeout, stderr)
 	if err != nil {
 		return -1, err
@@ -657,7 +651,6 @@ func (r CodexRuntime) Run(ctx context.Context, params RunParams, printer *ui.Pri
 	}
 
 	waitErr := execCmd.Wait()
-	_ = stderrW.Flush()
 	exitCode := -1
 	if execCmd.ProcessState != nil {
 		exitCode = execCmd.ProcessState.ExitCode()

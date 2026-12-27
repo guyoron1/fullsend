@@ -5,10 +5,7 @@
 // read the full run. Prepare then copies what the resolved level allows
 // into a separate directory, and only that directory is uploaded:
 //
-//   - all: everything in output/ except, at any depth, the working files
-//     the runner uses while downloading from the sandbox: names matching
-//     .fullsend-download-*, .*.fullsend-staging or .*.redact-*
-//     (runtime.IsDownloadLeftover).
+//   - all: everything in output/.
 //   - metadata: only metrics.json, eval-measurements.jsonl and
 //     run-telemetry.jsonl from the top of each host run directory, with
 //     content-capture attributes and events and the pre-script skip
@@ -28,7 +25,6 @@ import (
 
 	"github.com/fullsend-ai/fullsend/internal/config"
 	"github.com/fullsend-ai/fullsend/internal/evalmeasure"
-	agentruntime "github.com/fullsend-ai/fullsend/internal/runtime"
 	"github.com/fullsend-ai/fullsend/internal/telemetry"
 )
 
@@ -149,11 +145,7 @@ func within(parent, child string) bool {
 
 // prepareAll copies the whole output tree. Symlinks are recreated as
 // symlinks with the same target, so the upload sees what it saw when it
-// uploaded output/ directly. The working files a transcript or debug-log
-// download uses before its file is final (runtime.IsDownloadLeftover) are
-// skipped at any depth: a run that stopped mid-download, or a working
-// directory the runner could not remove, leaves them in place, and this copy
-// is what both forges upload.
+// uploaded output/ directly.
 func prepareAll(outputDir, artifactDir string) error {
 	if _, err := os.Lstat(outputDir); errors.Is(err, fs.ErrNotExist) {
 		return nil
@@ -167,12 +159,6 @@ func prepareAll(outputDir, artifactDir string) error {
 			return err
 		}
 		if rel == "." {
-			return nil
-		}
-		if agentruntime.IsDownloadLeftover(d.Name()) {
-			if d.IsDir() {
-				return filepath.SkipDir
-			}
 			return nil
 		}
 		dst := filepath.Join(artifactDir, rel)
