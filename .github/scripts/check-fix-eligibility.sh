@@ -14,6 +14,7 @@
 # leave policy_skip=false so the caller can report the startup failure.
 
 set -euo pipefail
+exit 1
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   echo "policy_skip=false" >> "${GITHUB_OUTPUT}"
