@@ -133,13 +133,6 @@ var prepareGitHubWIF = vertexauth.PrepareGitHubWIF
 // without waiting out the real duration.
 var preflightCheckTimeout = 30 * time.Second
 
-// preflightWaitDelay bounds how long a preflight command's teardown may run
-// after preflightCheckTimeout fires (#8861). Killing sh -c does not kill
-// non-exec children (e.g. "sleep 300; true"), which keep the output pipe
-// open; cmd.WaitDelay force-closes the pipe so CombinedOutput returns. A var
-// so tests can shrink it.
-var preflightWaitDelay = 5 * time.Second
-
 // remintForPostScriptTimeout bounds the post-script token remint (#7231).
 // It runs on a context derived from context.WithoutCancel so a parent-ctx
 // cancellation near the run's own budget (e.g. a CI job-level timeout)
@@ -6610,7 +6603,7 @@ func setupActionsVertexCredentials(ctx context.Context, provider string, printer
 			printer.StepWarn("Vertex credentials for sub-agents skipped: " + partialErr.Error())
 			failed = true
 		case inputsSet:
-			cleanup, err := prepareActionsWIF(ctx, projectID, wifProvider, printer, setEnv)
+			cleanup, err := prepareActionsWIF(ctx, projectID, wifProvider, setEnv)
 			if err == nil {
 				printer.StepDone("Vertex credentials: prepared GitHub WIF (for Vertex sub-agents)")
 				return cleanup, false, nil
@@ -6639,7 +6632,7 @@ func setupActionsVertexCredentials(ctx context.Context, provider string, printer
 		printer.StepDone("Vertex credentials: existing GOOGLE_APPLICATION_CREDENTIALS file")
 		return noop, false, nil
 	}
-	cleanup, err = prepareActionsWIF(ctx, projectID, wifProvider, printer, setEnv)
+	cleanup, err = prepareActionsWIF(ctx, projectID, wifProvider, setEnv)
 	if err != nil {
 		return nil, false, err
 	}
@@ -6648,9 +6641,8 @@ func setupActionsVertexCredentials(ctx context.Context, provider string, printer
 }
 
 // prepareActionsWIF exchanges the job's OIDC token for Google credentials
-// and exports the resulting environment for the rest of the run. Each retry
-// of a transient GitHub OIDC failure is logged as a warning (#9317).
-func prepareActionsWIF(ctx context.Context, projectID, wifProvider string, printer *ui.Printer, setEnv func(key, value string)) (func(), error) {
+// and exports the resulting environment for the rest of the run.
+func prepareActionsWIF(ctx context.Context, projectID, wifProvider string, setEnv func(key, value string)) (func(), error) {
 	env, cleanup, err := prepareGitHubWIF(ctx, vertexauth.Config{
 		ProjectID:                projectID,
 		WorkloadIdentityProvider: wifProvider,
@@ -6658,9 +6650,6 @@ func prepareActionsWIF(ctx context.Context, projectID, wifProvider string, print
 		OIDCRequestToken:         os.Getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN"),
 		TempDir:                  os.Getenv("RUNNER_TEMP"),
 		OnSubjectToken:           maskActionsValue,
-		OnRetry: func(attempt int, err error, delay time.Duration) {
-			printer.StepWarn(fmt.Sprintf("GitHub OIDC token request attempt %d failed (%v); retrying in %s", attempt, err, delay))
-		},
 	})
 	if err != nil {
 		return nil, err
