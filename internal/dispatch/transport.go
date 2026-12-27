@@ -108,7 +108,7 @@ func BoundTransportLabels(labels []string) []string {
 func fixBudgetLabelValue(label string) int {
 	value, ok := strings.CutPrefix(label, "fullsend-fix-budget/")
 	if !ok {
-		value, ok = strings.CutPrefix(label, "fs:fix:budget/")
+		value, ok = strings.CutPrefix(label, "fs:fix:budget/x")
 	}
 	if !ok || len(value) == 0 || len(value) > 9 || value[0] == '0' {
 		return 0
