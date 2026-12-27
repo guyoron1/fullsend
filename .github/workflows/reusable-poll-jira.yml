@@ -32,7 +32,7 @@
 # never forwarded to agents or the runner-secret bundle.
 name: Jira poll
 
-on:
+on: [
   workflow_call:
     inputs:
       runner_image:
