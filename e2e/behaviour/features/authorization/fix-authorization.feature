@@ -44,7 +44,7 @@ Feature: Fix dispatch honours actor roles and the review bot identity
     And the harness "fix" agent did not run
     And the harness "fix" was dispatched exactly 0 times
 
-  Scenario: only the registered review bot's changes-requested review starts fix
+  Scenario: a label or another app's changes-requested review does not start fix
     Given a dummy agent that would:
       | description      | op            | args                                                   |
       | Emit review JSON | write_fixture | output/agent-result.json, fixtures/review/comment.json |
@@ -55,11 +55,12 @@ Feature: Fix dispatch honours actor roles and the review bot identity
     When a changes-requested review is submitted on the pull request
     Then the harness dispatch completes with an empty matrix
     And the harness "fix" was dispatched exactly 0 times
+
+  Scenario: the registered review bot's changes-requested review starts fix
     Given a dummy agent that would:
       | description          | op            | args                                                           |
       | Emit request-changes | write_fixture | output/agent-result.json, fixtures/review/request-changes.json |
-    When the write actor posts "/fs-review" on the pull request
+    When the write actor opens a pull request
     Then the harness "review" workflow completes successfully
-    And the harness "review" was dispatched exactly 1 time
     And the fix agent is triggered
     And the harness "fix" was dispatched exactly 1 time

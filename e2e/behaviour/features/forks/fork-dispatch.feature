@@ -14,7 +14,26 @@ Feature: Fork PR dispatch
     Given the enrolled test repository
     And a fork "test-repo-fork" of the enrolled test repository
 
-  Scenario: Fork PR dispatches a harness only from a maintainer comment
+  Scenario: A label on a fork PR does not dispatch
+    Given a custom harness "fork-pr-label" with:
+      """
+      agent: agents/triage.md
+      role: triage
+      slug: fullsend-ai-fork-pr-label
+      model: opus
+      image: ghcr.io/fullsend-ai/fullsend-sandbox:latest
+      policy: policies/base.yaml
+      trigger: |
+        event.entity.kind == "change_proposal"
+        && event.transition.kind == "label_changed"
+        && event.transition.label.name == "ready-for-fork-ping"
+      """
+    When a fork pull request is opened
+    And the fork pull request is labeled "ready-for-fork-ping"
+    # The trigger matches this event; the shim skips it.
+    Then the harness "fork-pr-label" agent did not run
+
+  Scenario: A maintainer comment on a fork PR dispatches only the harnesses that match it
     Given a custom harness "fork-pr-ping" with:
       """
       agent: agents/triage.md
@@ -24,14 +43,11 @@ Feature: Fork PR dispatch
       image: ghcr.io/fullsend-ai/fullsend-sandbox:latest
       policy: policies/base.yaml
       trigger: |
-        (event.entity.kind == "change_proposal"
-          && event.transition.kind == "label_changed"
-          && event.transition.label.name == "ready-for-fork-ping")
-        || (event.transition.kind == "comment_added"
-          && has(event.transition.comment.command)
-          && event.transition.comment.command == "/fs-fork-ping"
-          && has(event.entity.linked_change_proposal)
-          && event.state.change_proposal.is_fork)
+        event.transition.kind == "comment_added"
+        && has(event.transition.comment.command)
+        && event.transition.comment.command == "/fs-fork-ping"
+        && has(event.entity.linked_change_proposal)
+        && event.state.change_proposal.is_fork
       """
     And a custom harness "fork-issue-ping" with:
       """
@@ -80,10 +96,7 @@ Feature: Fork PR dispatch
       | description            | op           | args                                                              |
       | Prove fork execution   | write_fixture| output/dispatch-fork-ok.json, fixtures/dispatch/ok.json           |
     When a fork pull request is opened
-    And the fork pull request is labeled "ready-for-fork-ping"
-    # The label branch of fork-pr-ping matches this event; the shim skips it.
-    Then the harness "fork-pr-ping" agent did not run
-    When the write actor posts "/fs-fork-ping" on the fork pull request
+    And the write actor posts "/fs-fork-ping" on the fork pull request
     Then the harness "fork-pr-ping" workflow completes successfully
     And the agent will succeed to Prove fork execution
     And the harness "fork-pr-ping" was dispatched exactly 1 time
