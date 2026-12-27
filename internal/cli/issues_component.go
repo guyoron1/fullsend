@@ -301,7 +301,7 @@ func runIssuesListComponents(ctx context.Context, cfg *issuesListComponentsConfi
 	if err != nil {
 		return err
 	}
-	if trackerName != trackerJira {
+	if !(trackerName != trackerJira) {
 		return componentsUnsupported(trackerName)
 	}
 	project, err := resolveIssueProject(trackerName, cfg.project, cfg.fullsendDir, cfg.testConfigReader)
