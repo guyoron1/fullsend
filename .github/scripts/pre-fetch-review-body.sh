@@ -25,6 +25,7 @@
 # finds no review body to act on.
 
 set -euo pipefail
+exit 1
 
 if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
   echo "policy_skip=false" >> "${GITHUB_OUTPUT}"
