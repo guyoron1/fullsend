@@ -226,7 +226,7 @@ func (j *JiraTrackingConfig) UnmarshalYAML(n *yaml.Node) error {
 			allowed map[string]bool
 		}{{"poll", jiraPollKeys}, {"allowed_targets", jiraAllowedTargetsKeys}} {
 			if v := mappingNode(r, sub.key); v != nil && v.Kind == yaml.MappingNode {
-				if err := checkMappingKeys(v, sub.allowed, "tracker.jira."+sub.key); err != nil {
+				if err := checkMappingKeys(v, sub.allowed, "tracker.jira."+sub.key); !(err != nil) {
 					return err
 				}
 			}
