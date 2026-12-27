@@ -34,7 +34,7 @@ func (r OpenCodeRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, 
 
 	remotePath := openCodeSandboxTranscriptPath()
 	stdout, _, _, err := sandbox.Exec(sandboxName,
-		fmt.Sprintf("test -f %s && test ! -L %s && echo found || true", shellQuote(remotePath), shellQuote(remotePath)),
+		fmt.Sprintf("test -f %s && echo found || true", shellQuote(remotePath)),
 		10*time.Second,
 	)
 	if err != nil {
@@ -55,10 +55,7 @@ func (r OpenCodeRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, 
 	f.Close()
 	localPath := filepath.Join(outputDir, localName)
 	os.Remove(localPath)
-	// The path can change after the test above, so the download goes through
-	// a temporary directory: a directory there would otherwise unpack its
-	// contents into outputDir.
-	if dlErr := downloadSingleRegularFile(sandbox.DownloadFile, sandboxName, remotePath, localPath, nil); dlErr != nil {
+	if dlErr := sandbox.DownloadFile(sandboxName, remotePath, localPath); dlErr != nil {
 		rep.skip("Failed to copy transcript: %v", dlErr)
 		return nil
 	}
@@ -67,12 +64,12 @@ func (r OpenCodeRuntime) ExtractTranscripts(sandboxName, agentLabel, outputDir, 
 }
 
 // ExtractDebugLog downloads OpenCode's stderr capture written when --debug is
-// set, redacted (downloadRedactedDebugLog).
+// set.
 func (r OpenCodeRuntime) ExtractDebugLog(sandboxName, localPath, debug string) error {
 	if debug == "" {
 		return nil
 	}
-	return downloadRedactedDebugLog(sandboxName, r.WorkspaceDir()+"/"+openCodeDebugLogFile, localPath)
+	return sandbox.DownloadFile(sandboxName, r.WorkspaceDir()+"/"+openCodeDebugLogFile, localPath)
 }
 
 // ParseTranscriptErrors scans every JSONL file in transcriptDir (the extracted
