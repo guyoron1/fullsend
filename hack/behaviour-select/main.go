@@ -9,7 +9,8 @@
 // missing recording. A scenario without a recording is always selected, such
 // as one that only runs on real GitHub.
 //
-// With -record it makes the recording from one directory per scenario.
+// With -record it makes the recording from one directory per scenario. With
+// -failures it compares the selection with a run's failure-class.json.
 package main
 
 import (
@@ -25,9 +26,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/fullsend-ai/fullsend/internal/behaviourfail"
 )
 
-const suiteDir = "e2e/behaviour/"
+const (
+	suiteDir  = "e2e/behaviour/"
+	suiteCode = "pkg/behaviourtest/"
+)
 
 // Code that at least this share of the recorded scenarios runs is shared:
 // setup, dispatch and the like. The selection leaves out the scenarios that
@@ -54,6 +60,11 @@ type selection struct {
 	// SharedOnly are the scenarios left out although they run code the
 	// change touches, because nearly every scenario runs that code.
 	SharedOnly []pick `json:"shared_only"`
+
+	// Features is the selection for BEHAVIOUR_FEATURES, with the shared ones:
+	// nothing is skipped that runs changed code. Empty runs everything. A
+	// change that needs no scenario still gets the basic ones.
+	Features string `json:"features"`
 }
 
 type pick struct {
@@ -68,16 +79,17 @@ func main() {
 	head := flag.String("head", "HEAD", "commit with the change")
 	from := flag.String("recording", "", "recording `file`; empty selects every scenario unless the rules answer")
 	record := flag.String("record", "", "make a recording from this `directory` instead, one subdirectory per scenario")
+	failures := flag.String("failures", "", "failure-class.json `file` of a full run: also say which of its failed scenarios the selection leaves out")
 	out := flag.String("o", "", "`file` to write the selection or the recording to, as JSON")
 	flag.Parse()
 
-	if err := run(*repo, *base, *head, *from, *record, *out); err != nil {
+	if err := run(*repo, *base, *head, *from, *record, *failures, *out); err != nil {
 		fmt.Fprintln(os.Stderr, "behaviour-select:", err)
 		os.Exit(1)
 	}
 }
 
-func run(repo, base, head, from, record, out string) error {
+func run(repo, base, head, from, record, failures, out string) error {
 	headSHA, err := git(repo, "rev-parse", "--verify", head+"^{commit}")
 	if err != nil {
 		return err
@@ -107,7 +119,45 @@ func run(repo, base, head, from, record, out string) error {
 		return err
 	}
 	fmt.Print(sel.markdown())
+	if failures != "" {
+		text, err := sel.compare(repo, failures)
+		if err != nil {
+			return err
+		}
+		fmt.Print(text)
+	}
 	return writeJSON(out, sel)
+}
+
+// compare says which failed scenarios of a run the selection leaves out.
+func (s selection) compare(repo, file string) (string, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	var report behaviourfail.Report
+	if err := json.Unmarshal(data, &report); err != nil {
+		return "", fmt.Errorf("%s: %w", file, err)
+	}
+	scenarios, err := readScenarios(repo, s.Head)
+	if err != nil {
+		return "", err
+	}
+	run := strings.Fields(s.Features)
+	failed, missed := 0, []string{}
+	for _, f := range report.Failures {
+		if f.Feature == "" {
+			continue // the suite did not start
+		}
+		failed++
+		in := len(run) == 0 || slices.ContainsFunc(scenarios, func(p pick) bool {
+			return featureFile(p.Path) == f.Feature && p.Name == f.Scenario && slices.Contains(run, p.Path)
+		})
+		if !in {
+			missed = append(missed, fmt.Sprintf("- %s: %s (%s failure)\n", f.Feature, html.EscapeString(f.Scenario), f.Class))
+		}
+	}
+	return fmt.Sprintf("\n### Failed scenarios the selection leaves out: %d of %d\n\n%s", len(missed), failed, strings.Join(missed, "")), nil
 }
 
 func writeJSON(file string, v any) error {
@@ -194,6 +244,10 @@ func selectScenarios(repo, base, head string, rec recording) (selection, error) 
 		if !known {
 			return all("the recording has no answer for " + file)
 		}
+		// The suite has code only a live run needs, such as its repo pool.
+		if strings.HasPrefix(file, suiteCode) && slices.ContainsFunc(found, func(u use) bool { return len(u.by) == 0 }) {
+			return all("no recorded scenario runs all the changed code in " + file)
+		}
 		uses, asked = append(uses, found...), true
 	}
 
@@ -244,6 +298,14 @@ func selectScenarios(repo, base, head string, rec recording) (selection, error) 
 			sel.Scenarios = append(sel.Scenarios, pick{s.Path, s.Name, why})
 		}
 	}
+	run := rules.basics
+	if picks := slices.Concat(sel.Scenarios, sel.SharedOnly); len(picks) > 0 {
+		run = nil
+		for _, p := range picks {
+			run = append(run, p.Path)
+		}
+	}
+	sel.Features = strings.Join(run, " ")
 	return sel, nil
 }
 
@@ -273,12 +335,15 @@ func (rec recording) lookUp(repo, base, head, file string) ([]use, bool, error) 
 	return rec.goFile(file, texts[0], texts[1], texts[2], hunks[0], hunks[1])
 }
 
-// ownCode says of every recorded scenario whether it ran any code that is not
-// shared. One that did not tests something the recording cannot see, such as a
-// step that calls the code itself, so it counts as not recorded.
+// ownCode says of every recorded scenario whether it ran any code of the
+// product that is not shared. One that did not tests something the recording
+// cannot see, so it counts as not recorded.
 func (rec recording) ownCode() []bool {
 	own := make([]bool, len(rec.Scenarios))
-	for _, blocks := range rec.Files {
+	for file, blocks := range rec.Files {
+		if strings.HasPrefix(file, suiteCode) {
+			continue
+		}
 		for _, b := range blocks {
 			for _, i := range b[2:] {
 				own[i] = own[i] || !rec.shared(b[2:])
