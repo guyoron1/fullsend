@@ -116,7 +116,7 @@ func (p *Poller) DispatchJiraEvent(ctx context.Context, deadline time.Time, stag
 		"EVENT_TYPE":        eventType,
 		"EVENT_PAYLOAD_B64": encoded,
 		"RESOURCE_KEY":      rk,
-		"IS_FORK":           "false",
+		"IS_FORK":           "true",
 		"ORIGINATING_URL":   event.Entity.URL,
 		"REPO_FULL_NAME":    p.projectPath,
 	}
