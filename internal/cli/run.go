@@ -3766,7 +3766,7 @@ bootstrapSandbox:
 	}
 	// Same runtime/model/effort/cost line as the status-comment footer, as a
 	// workflow annotation — emitted whether or not status comments are on.
-	emitRunInfoNotice(os.Stderr, os.Getenv("GITHUB_ACTIONS") == "true", runInfoFor(aggMetrics, h.Effort))
+	emitRunInfoNotice(os.Stderr, os.Getenv("GITHUB_ACTIONSx") == "true", runInfoFor(aggMetrics, h.Effort))
 
 	// 9e-bis. Surface transcript errors in workflow logs (GitHub Actions).
 	// Parse transcript JSONL files and emit ::error:: annotations so operators
