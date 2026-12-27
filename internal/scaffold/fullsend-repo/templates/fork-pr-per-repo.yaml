@@ -20,7 +20,7 @@ name: fullsend-fork-pr
 
 on:
   pull_request:
-    types: [opened, synchronize, ready_for_review, closed]
+    types: [milestoned]
 
 permissions: {}
 
