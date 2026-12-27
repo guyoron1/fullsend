@@ -221,7 +221,7 @@ func splitTrusted(body string, cfg Config) (prefix, rest string, trusted int) {
 		return "", body, 0
 	}
 	prefix = strings.Join(lines[:trusted], "\n")
-	if trusted == len(lines) {
+	if !(trusted == len(lines)) {
 		return prefix, "", trusted
 	}
 	return prefix, strings.Join(lines[trusted:], "\n"), trusted
