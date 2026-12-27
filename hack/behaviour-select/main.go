@@ -36,8 +36,8 @@ const (
 )
 
 // Code that at least this share of the recorded scenarios runs is shared:
-// setup, dispatch and the like. The selection leaves out the scenarios that
-// only run shared code the change touches, and counts them.
+// setup, dispatch and the like. The scenarios a change needs only because of
+// shared code are listed apart, to show what the shared code costs.
 const sharedNum, sharedDen = 3, 4
 
 func (rec recording) shared(by []int) bool {
@@ -57,8 +57,8 @@ type selection struct {
 	Total     int    `json:"total"`
 	Scenarios []pick `json:"scenarios"`
 
-	// SharedOnly are the scenarios left out although they run code the
-	// change touches, because nearly every scenario runs that code.
+	// SharedOnly are the further scenarios that run code the change touches,
+	// but only code that nearly every scenario runs.
 	SharedOnly []pick `json:"shared_only"`
 
 	// Features is the selection for BEHAVIOUR_FEATURES, with the shared ones:
@@ -426,14 +426,13 @@ func readScenarios(repo, ref string) ([]pick, error) {
 }
 
 func (sel selection) markdown() string {
-	const shadow = "This is only a report: every scenario still runs."
 	var b strings.Builder
 	b.WriteString("### Behaviour scenarios this change needs\n\n")
 	if sel.All {
-		fmt.Fprintf(&b, "All %d: %s. %s\n", sel.Total, sel.Reason, shadow)
+		fmt.Fprintf(&b, "All %d: %s.\n", sel.Total, sel.Reason)
 		return b.String()
 	}
-	fmt.Fprintf(&b, "%d of %d. %s\n", len(sel.Scenarios), sel.Total, shadow)
+	fmt.Fprintf(&b, "%d of %d.\n", len(sel.Scenarios)+len(sel.SharedOnly), sel.Total)
 	list := func(picks []pick) {
 		b.WriteString("\n")
 		for _, p := range picks {
@@ -444,7 +443,7 @@ func (sel selection) markdown() string {
 		list(sel.Scenarios)
 	}
 	if n := len(sel.SharedOnly); n > 0 {
-		fmt.Fprintf(&b, "\n<details><summary>%d more only run code that nearly every scenario runs</summary>\n", n)
+		fmt.Fprintf(&b, "\n<details><summary>%d of them only run changed code that nearly every scenario runs</summary>\n", n)
 		list(sel.SharedOnly)
 		b.WriteString("\n</details>\n")
 	}

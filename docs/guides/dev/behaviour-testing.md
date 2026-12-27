@@ -1148,11 +1148,11 @@ uncovered time would exceed the budget, or is skipped if none is left. A
 wait cut short keeps the time it reserved. A scenario whose context is
 already cancelled skips the wait and uses none of the time.
 
-### Scenario selection by change (report only)
+### Scenario selection by change
 
-`hack/behaviour-select` says which scenarios a change needs. Today that is only
-a report: every scenario still runs. It lets us compare the answer with the
-scenarios that really fail before anything is skipped.
+`hack/behaviour-select` says which scenarios a change needs. By default that is
+only a report and every scenario runs. A maintainer can turn it on for the
+[merge queue](#turning-the-selection-on).
 
 Three things answer, in this order:
 
@@ -1164,11 +1164,14 @@ Three things answer, in this order:
    ran the changed lines. A branch none of them took needs those that run its
    function, since real GitHub may take it. A change outside a function, such as
    a constant, needs the scenarios that run the package.
-3. **Everything.** Any other file selects every scenario, such as a workflow,
-   a script or a Go package that is in neither the suite nor the fullsend
-   binary. So does a missing recording, code newer than the recording, and code
-   in `pkg/behaviourtest` that no recorded scenario runs. The exception is a file for which `e2e.yml` skips the live suite already: it needs nothing. The
-   tool reads that filter from `e2e.yml`.
+3. **Everything.** These select every scenario:
+   - any other file, such as a workflow or a script. The exception is a file
+     for which `e2e.yml` skips the live suite already: it needs nothing. The
+     tool reads that filter from `e2e.yml`.
+   - a Go package that is in neither the suite nor the fullsend binary
+   - code in `pkg/behaviourtest` that no recorded scenario runs, since a live
+     run may need it
+   - code newer than the recording, or a missing recording
 
 Whenever the recording answers, two groups are added: the scenarios on the
 `basic` line of `selection.txt`, and every scenario without a recording, such
@@ -1176,22 +1179,19 @@ as those that only run on real GitHub.
 
 Code that at least three quarters of the recorded scenarios run is shared, such
 as setup and dispatch. The scenarios that a change needs only because of shared
-code are listed apart and not counted. This is the least certain part: a bug in
-shared code can break one scenario only.
+code are selected too, and listed apart.
 
 `behaviour-recording.yml` makes the recording each night on `main`. It runs
 every scenario of the emulator run alone on a VM, with `GOFLAGS=-cover`, so the
 suite and each fullsend process write the lines they ran to `GOCOVERDIR`. A
-scenario that fails
-there is left out, and so is always selected. The recording cannot see:
+scenario that fails there is left out, and so is always selected. So is one
+with no product code of its own in the recording, only shared code. The
+recording cannot see:
 
 - code that is not Go, or that runs in another program such as the mint
 - a process that is killed before it writes its counts
 - a fullsend process that a step starts without `GOCOVERDIR`
 - what a scenario runs only on real GitHub
-
-A scenario with no product code of its own in the recording, only shared code,
-counts as not recorded.
 
 The `behaviour selection (report only)` job of `behaviour-github-emulator.yml`
 looks each pull request and merge group up in the newest recording. The answer
@@ -1201,6 +1201,22 @@ yourself, download the `behaviour-recording` artifact and unpack it:
 ```bash
 go run ./hack/behaviour-select -base origin/main -recording recording.json
 ```
+
+#### Turning the selection on
+
+The repository variable `BEHAVIOUR_SELECTION` is the switch. With the value
+`merge-queue`, the live `behaviour` job of a merge group runs only the selected
+scenarios. With any other value, or none, it runs all of them, so deleting the
+variable turns the selection off for the next run. Nothing else is narrowed: the
+emulator run on each pull request and the STAGE run after each merge always run
+every scenario.
+
+When a live run fails, `behaviour-selection-check` in `e2e.yml` writes to its
+job summary which of the failed scenarios the selection leaves out. Read those
+before turning the selection on, and on STAGE afterwards: a scenario that is
+left out and fails because of the change is a miss, and a scenario that failed
+for another reason, such as a rate limit, is not. Fix a miss with a rule in
+`selection.txt`.
 
 ### Repo allocation via the shared slot driver
 

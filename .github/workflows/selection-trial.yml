@@ -1,0 +1,73 @@
+name: selection-trial
+# Fork only: what a merge group would do with the switch on, against the emulator.
+on:
+  push:
+    branches: ["test/behaviour-selection-run*"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  trial:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: fullsend-ai/github-emulator
+          ref: 6738ee1e56a1acfde1f3f955e79f226255662543
+          path: .emulator
+          persist-credentials: false
+      - working-directory: .emulator
+        run: git apply --index ../e2e/behaviour/github-emulator/workflow-dispatch-secrets.patch
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Select the scenarios this change needs
+        id: select
+        uses: ./.github/actions/behaviour-select
+        with:
+          base: ${{ github.sha }}~1
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
+        with:
+          enable-cache: false
+      - run: |
+          python3 -m venv "$RUNNER_TEMP/emu-venv"
+          uv export -q --frozen --no-dev --no-emit-project --format requirements-txt --project .emulator -o "$RUNNER_TEMP/emu-requirements.txt"
+          uv pip install -q --python "$RUNNER_TEMP/emu-venv/bin/python" --require-hashes -r "$RUNNER_TEMP/emu-requirements.txt"
+      - name: Run them
+        env:
+          EMULATOR_DIR: ${{ github.workspace }}/.emulator
+          EMULATOR_PY: ${{ runner.temp }}/emu-venv/bin/python
+          STATE_DIR: ${{ runner.temp }}/bt-github-emulator
+          UPSTREAM_TOKEN: ${{ github.token }}
+          FEATURES: ${{ steps.select.outputs.features }}
+          SUITE_TIMEOUT: 60m
+          BEHAVIOUR_CAPABILITIES: runner-secret-overlay-guard,applier-branch-namespace,fetch-allowlist-gate
+          AGENTS_SEED: "1"
+          EMULATOR_RUNNERS: "4"
+          BEHAVIOUR_POOL_SIZE: "2"
+          GODOG_CONCURRENCY: "2"
+        run: |
+          echo "features: $FEATURES"
+          [ -n "$FEATURES" ]
+          # The emulator can only run what its shards list.
+          mapfile -t feats < <(tr ' ' '\n' <<<"$FEATURES" | grep -Fxf <(grep -v '^#' e2e/behaviour/github-emulator/shards.txt | tr ' ' '\n' | grep '^features/'))
+          echo "on the emulator: ${#feats[@]}: ${feats[*]}"
+          e2e/behaviour/github-emulator/run-job.sh "${feats[@]}"
+      - name: Compare the failures with the selection
+        if: failure()
+        uses: ./.github/actions/behaviour-select
+        with:
+          base: ${{ github.sha }}~1
+          failures: ${{ runner.temp }}/bt-github-emulator/bt-artifacts/failure-class.json
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: trial
+          path: |
+            ${{ runner.temp }}/selection.*
+            ${{ runner.temp }}/bt-github-emulator/bt-run.log
+            ${{ runner.temp }}/bt-github-emulator/bt-artifacts/failure-class.json

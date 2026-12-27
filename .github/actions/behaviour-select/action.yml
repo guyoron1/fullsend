@@ -1,0 +1,59 @@
+name: Select behaviour scenarios
+description: >-
+  Look a change up in the newest behaviour recording with hack/behaviour-select.
+  Needs a checkout and Go. It never fails the job: without an answer, features
+  is empty and every scenario runs.
+
+inputs:
+  base:
+    description: Commit the checked-out change starts from
+    required: true
+  failures:
+    description: failure-class.json of a finished run, to say which of its failed scenarios the selection leaves out
+    default: ""
+
+outputs:
+  features:
+    description: Scenarios the change needs, for BEHAVIOUR_FEATURES; empty for all of them
+    value: ${{ steps.select.outputs.features }}
+
+runs:
+  using: composite
+  steps:
+    # The newest recording made on this repository's own main: a pull request
+    # can upload an artifact of any name.
+    - name: Download the recording
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        id=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=behaviour-recording&per_page=100" --jq '
+          [.artifacts[] | select((.expired | not) and .workflow_run.head_branch == "test/behaviour-recording-trace"
+            and .workflow_run.head_repository_id == .workflow_run.repository_id)] | max_by(.created_at).id // empty') || true
+        rm -f "$RUNNER_TEMP/recording.json"
+        if [ -z "$id" ] || ! gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$RUNNER_TEMP/recording.zip" ||
+          ! unzip -q "$RUNNER_TEMP/recording.zip" recording.json -d "$RUNNER_TEMP"; then
+          echo "::warning::No recording of the behaviour scenarios to look the change up in"
+        fi
+
+    - name: Select the scenarios
+      id: select
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        FAILURES: ${{ inputs.failures }}
+      run: |
+        recording="$RUNNER_TEMP/recording.json"
+        [ -f "$recording" ] || recording=
+        # The recording's commit and the merge base are in the history.
+        if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
+          git fetch -q --unshallow origin || true
+        fi
+        if go run ./hack/behaviour-select -base "$BASE" -recording "$recording" -failures "$FAILURES" \
+          -o "$RUNNER_TEMP/selection.json" > "$RUNNER_TEMP/selection.md"; then
+          tee -a "$GITHUB_STEP_SUMMARY" < "$RUNNER_TEMP/selection.md"
+          echo "features=$(jq -r .features "$RUNNER_TEMP/selection.json")" >> "$GITHUB_OUTPUT"
+        else
+          rm -f "$RUNNER_TEMP/selection.json"
+          echo "::warning::No behaviour selection for this change"
+        fi
