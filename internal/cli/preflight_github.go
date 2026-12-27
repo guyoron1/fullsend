@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -42,10 +41,6 @@ var preflightGitHubRetryDelays = []time.Duration{
 	10 * time.Second,
 }
 
-// errPreflightGitHubDNS marks the connectivity check's DNS diagnosis. The
-// run replaces its sandbox on it (shouldReplaceSandboxAfterPreflight).
-var errPreflightGitHubDNS = errors.New("GitHub API unreachable from sandbox (DNS resolution failed)")
-
 // preflightGitHubSleep is the wait between retryable connectivity-check
 // failures. Tests replace it to skip real delays and to record the waits.
 var preflightGitHubSleep = time.Sleep
@@ -83,9 +78,7 @@ type preflightGitHubResult struct {
 // refused, DNS failure, etc.). Returns a nil error with Skipped=true when the
 // check cannot run (no GH_TOKEN or no gh binary). Callers should treat a
 // non-nil error as fatal — the agent will waste its entire timeout retrying
-// doomed API calls — except the DNS diagnosis (errPreflightGitHubDNS),
-// which a fresh sandbox can clear (shouldReplaceSandboxAfterPreflight).
-// See #2143, #6855, #10474.
+// doomed API calls. See #2143, #6855.
 // hooksEnabled is whether the run has sandbox hooks on; it decides how the
 // probe's .env read treats a sandbox user that owns / (EnvDataLoad).
 func checkSandboxGitHubConnectivity(sandboxName string, hooksEnabled bool, printer *ui.Printer) (*preflightGitHubResult, error) {
@@ -159,19 +152,13 @@ func diagnosePreflightGitHubFailure(exitCode int, err error, output string) erro
 				"Check the OpenShell gateway network policy and proxy allowlist configuration",
 			output)
 	}
-	// Auth and config failures take precedence over the DNS case, as in
-	// isRetryablePreflightGitHubFailure: a 401 beside a DNS error is not
-	// one a fresh sandbox clears, so it must not carry the DNS marker.
-	if isPreflightAuthOrConfigFailure(output) {
-		return fmt.Errorf("GitHub API connectivity check failed (exit %d):\n%s", exitCode, output)
-	}
 	if strings.Contains(output, "Could not resolve host") || strings.Contains(output, "Name or service not known") ||
 		isPreflightGhDNSError(output) {
 		return fmt.Errorf(
-			"%w:\n%s\n\n"+
+			"GitHub API unreachable from sandbox (DNS resolution failed):\n%s\n\n"+
 				"The sandbox cannot resolve the GitHub API host. "+
 				"Check DNS configuration and network policies",
-			errPreflightGitHubDNS, output)
+			output)
 	}
 	if isPreflightConnectDenied(output) {
 		return fmt.Errorf(
@@ -200,14 +187,6 @@ func diagnosePreflightGitHubFailure(exitCode int, err error, output string) erro
 	return fmt.Errorf("GitHub API connectivity check failed (exit %d):\n%s", exitCode, output)
 }
 
-// isPreflightAuthOrConfigFailure reports whether output shows an HTTP
-// 401/404, a real auth or config problem that no retry or fresh sandbox
-// clears.
-func isPreflightAuthOrConfigFailure(output string) bool {
-	return preflightAuth401Pattern.MatchString(output) || strings.Contains(output, "Unauthorized") ||
-		preflightNotFound404Pattern.MatchString(output)
-}
-
 // isRetryablePreflightGitHubFailure reports whether a failed connectivity
 // check should be retried. HTTP 403 and network-level errors (connection
 // refused, timeout, connection-level EOF, connection reset, gh's DNS
@@ -222,7 +201,10 @@ func isRetryablePreflightGitHubFailure(exitCode int, err error, output string) b
 	}
 	// Auth/config failures take precedence even if the output also matches
 	// a retryable substring.
-	if isPreflightAuthOrConfigFailure(combined) {
+	if preflightAuth401Pattern.MatchString(combined) || strings.Contains(combined, "Unauthorized") {
+		return false
+	}
+	if preflightNotFound404Pattern.MatchString(combined) {
 		return false
 	}
 	if strings.Contains(combined, "403") || strings.Contains(combined, "Forbidden") {
