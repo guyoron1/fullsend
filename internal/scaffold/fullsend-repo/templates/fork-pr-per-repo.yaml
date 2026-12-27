@@ -16,7 +16,7 @@
 # the shim trusts nothing this run produces. It reads only what GitHub
 # records about the run: event, conclusion, file path, head repository,
 # head SHA and creation time.
-name: fullsend-fork-pr
+name: fullsend-fork-prs
 
 on:
   pull_request:
