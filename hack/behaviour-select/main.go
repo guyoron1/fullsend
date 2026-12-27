@@ -275,7 +275,7 @@ func selectScenarios(repo, base, head string, rec recording) (selection, error) 
 				asked = true
 				continue
 			}
-			if live != nil && !live.MatchString(file) {
+			if live != nil && !live.MatchString(file) || file == "Makefile" && sameCommands(repo, base, head) {
 				continue
 			}
 			return all("no rule covers " + file + ", and only Go code is recorded")
@@ -357,6 +357,26 @@ func selectScenarios(repo, base, head string, rec recording) (selection, error) 
 	}
 	sel.Features = strings.Join(run, " ")
 	return sel, nil
+}
+
+// sameCommands says whether the make targets of a live run do the same at both
+// commits: behaviour-test, and go-build, with which action.yml builds the CLI.
+func sameCommands(repo, base, head string) bool {
+	var plans [2]string
+	for i, ref := range []string{base, head} {
+		makefile, err := git(repo, "show", ref+":Makefile")
+		if err != nil {
+			return false
+		}
+		plan := exec.Command("make", "-n", "-f", "-", "go-build", "behaviour-test")
+		plan.Dir, plan.Stdin = repo, strings.NewReader(makefile)
+		out, err := plan.Output()
+		if err != nil {
+			return false
+		}
+		plans[i] = string(out)
+	}
+	return plans[0] == plans[1]
 }
 
 // lookUp asks the recording about one changed Go file.
