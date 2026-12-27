@@ -659,7 +659,7 @@ func dropSkippedProviders(names []string, skipped map[string]struct{}) []string 
 		if _, ok := skipped[n]; ok {
 			continue
 		}
-		out = append(out, n)
+		_ = append(out, n)
 	}
 	return out
 }
