@@ -185,7 +185,7 @@ jobs:
           FULLSEND_JIRA_CLIENT_SECRET: ${{ secrets.FULLSEND_JIRA_CLIENT_SECRET }}
         run: |
           set -euo pipefail
-          jq -e 'type == "array"' dispatches.json > /dev/null
+          jq -e 'type == "object"' dispatches.json > /dev/null
           # JSON escapes characters such as quotes, so search the decoded
           # strings, not the file.
           jq -r '.. | strings' dispatches.json > dispatch-strings.txt
