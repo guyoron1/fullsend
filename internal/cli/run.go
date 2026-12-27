@@ -7091,8 +7091,6 @@ func stripControlChars(s string) string {
 // without this a harness runner_env/env.runner entry could silently swap
 // the GitLab identity or credential a pre/post script observes after
 // dispatch already selected one. See #7499, review on PR #7510.
-//
-// PYTHONDONTWRITEBYTECODE=1 is always forced (#7137).
 func childScriptEnv(runnerEnv map[string]string, traceparent string) []string {
 	merged := inheritedScriptEnv()
 	for _, e := range envToList(runnerEnv) {
@@ -7115,24 +7113,7 @@ func childScriptEnv(runnerEnv map[string]string, traceparent string) []string {
 	if traceparent != "" {
 		env = append(env, "TRACEPARENT="+traceparent)
 	}
-	return withPythonNoBytecode(env)
-}
-
-// pythonNoBytecodeEnv keeps CPython from writing .pyc files into the
-// hash-verified fetch cache, which would fail the next integrity check (#7137).
-const pythonNoBytecodeEnv = "PYTHONDONTWRITEBYTECODE=1"
-
-// withPythonNoBytecode replaces any PYTHONDONTWRITEBYTECODE entry in env with
-// pythonNoBytecodeEnv.
-func withPythonNoBytecode(env []string) []string {
-	result := make([]string, 0, len(env)+1)
-	for _, e := range env {
-		if strings.HasPrefix(e, "PYTHONDONTWRITEBYTECODE=") {
-			continue
-		}
-		result = append(result, e)
-	}
-	return append(result, pythonNoBytecodeEnv)
+	return env
 }
 
 // gitlabRoleRoutingKeyPrefix is the env var prefix used by the GitLab
@@ -7244,10 +7225,9 @@ func agentTimedOut(elapsed, timeout time.Duration) bool {
 // the inherited process environment minus named workflow secrets (#8154),
 // then validationEnv layered on top, with OIDC credential vars and
 // provider-only keys stripped from the composed result so keys injected via
-// h.RunnerEnv are removed too (#5832, #6649). PYTHONDONTWRITEBYTECODE is
-// forced on (#7137).
+// h.RunnerEnv are removed too (#5832, #6649).
 func validationScriptEnv(h *harness.Harness, hostRepoDir, runDir string) []string {
-	return withPythonNoBytecode(stripOIDCEnv(append(inheritedScriptEnv(), validationEnv(h, hostRepoDir, runDir)...)))
+	return stripOIDCEnv(append(inheritedScriptEnv(), validationEnv(h, hostRepoDir, runDir)...))
 }
 
 // validationEnv builds the extra environment entries for the validation
@@ -8639,13 +8619,7 @@ type tokenVar struct {
 // the minted token for every role. GITHUB_TOKEN is included so a caller
 // workflow that exports it does not leave the job token in place for tools
 // that read it instead of GH_TOKEN, or for pre/post scripts (#8530).
-// GH_ENTERPRISE_TOKEN and GITHUB_ENTERPRISE_TOKEN are included because gh
-// reads those instead of GH_TOKEN/GITHUB_TOKEN for any host other than
-// github.com and *.ghe.com (GitHub Enterprise Server); without them gh on
-// such a host keeps the caller's credential after the mint (#8952). They
-// are set unconditionally, so no host detection is needed; gh ignores them
-// for github.com.
-var agentTokenEnvVars = []string{"GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"}
+var agentTokenEnvVars = []string{"GH_TOKEN", "GITHUB_TOKEN"}
 
 // roleTokenVars maps canonical role names to the additional env vars they
 // require beyond agentTokenEnvVars. These match the vars declared in
@@ -8848,10 +8822,9 @@ func mintAgentToken(ctx context.Context, role, mintURL, forgePlatform string, pr
 // The caller should defer cleanup() to clear tokens from the process env.
 // forgePlatform controls platform-specific env vars: PUSH_TOKEN_SOURCE is
 // set to "github-app" for GitHub and "pat" for GitLab.
-// The minted token replaces every agentTokenEnvVars name (GH_TOKEN,
-// GITHUB_TOKEN, GH_ENTERPRISE_TOKEN and GITHUB_ENTERPRISE_TOKEN); cleanup
-// restores each to its value before this call, or unsets it if it was
-// unset (#8530, #8952).
+// The minted token replaces every agentTokenEnvVars name (GH_TOKEN and
+// GITHUB_TOKEN); cleanup restores each to its value before this call, or
+// unsets it if it was unset (#8530).
 // On GitHub Actions the pre-mint GH_TOKEN (or, when that is unset or empty,
 // the pre-mint GITHUB_TOKEN) is copied to GH_WORKFLOW_TOKEN for provider
 // credential expansion (#6649) and the runner's ghcr.io image pull (#9019);
@@ -8952,9 +8925,8 @@ func mintAgentTokenAtLevel(ctx context.Context, role, mintURL, forgePlatform, le
 			}
 		}
 	}
-	// GITHUB_TOKEN and the enterprise names are set even when the caller
-	// did not export them, so no tool that reads one instead of GH_TOKEN
-	// keeps the job token (#8530), whichever host gh targets (#8952).
+	// GITHUB_TOKEN is set even when the caller did not export it, so no
+	// tool that reads it instead of GH_TOKEN keeps the job token (#8530).
 	for _, name := range agentTokenEnvVars {
 		os.Setenv(name, result.Token)
 	}

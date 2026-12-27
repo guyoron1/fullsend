@@ -6,7 +6,6 @@ import (
 	"net/url"
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -99,14 +98,10 @@ leading "#".
 
 With --only-if-exists the label is added only when the tracker already
 knows it: a GitHub repository label (matched without regard to case), a
-GitLab project or inherited group label, or a label already used on the
-Jira site. When it does not, the issue is left unchanged and the command
-exits with status 13. --only-if-exists cannot be combined with --color or
---description.
-
-A label the issue already has (matched exactly) needs no lookup: the
-command succeeds without checking the tracker's labels or creating a
-label definition.`
+GitLab project or inherited group label, or a label in the Jira site's
+label catalog (labels already used on the site). When it does not, the
+issue is left unchanged and the command exits with status 13.
+--only-if-exists cannot be combined with --color or --description.`
 	if op.verb == labelRemove.verb {
 		short = "Remove a label from an issue"
 		effect = `Removes --label from the issue, keeping its other labels. Removing a
@@ -253,24 +248,21 @@ func runIssuesLabel(ctx context.Context, cfg *issuesLabelConfig, op labelOp) err
 	number := cfg.number
 	ref := issueRef(trackerName, project, number)
 	printer.Header(op.header)
-	var issue *tracker.Issue
 	if trackerName == trackerJira {
-		issue, err = checkJiraIssueCurrentProject(ctx, tc, ref, project, cfg.number, cfg.fullsendDir, cfg.testConfigReader)
-		if err != nil {
+		if err := checkJiraIssueCurrentProject(ctx, tc, ref, project, cfg.number, cfg.fullsendDir, cfg.testConfigReader); err != nil {
 			if forge.IsForbidden(err) {
 				return issueLabelRefused(trackerName, op, label, ref, err)
 			}
 			return err
 		}
 	} else {
-		resolvedProject, resolvedNumber, resolvedIssue, err := resolveForgeIssueProject(ctx, tc, trackerName, conn, ref, project, number)
+		resolvedProject, resolvedNumber, err := resolveForgeIssueProject(ctx, tc, trackerName, conn, ref, project, number)
 		if err != nil {
 			if forge.IsForbidden(err) {
 				return issueLabelRefused(trackerName, op, label, ref, err)
 			}
 			return err
 		}
-		issue = resolvedIssue
 		if resolvedProject != project || resolvedNumber != number {
 			// Change the issue under the name and number it has now,
 			// never through the old ones, so the request cannot be
@@ -280,14 +272,6 @@ func runIssuesLabel(ctx context.Context, cfg *issuesLabelConfig, op labelOp) err
 			number = resolvedNumber
 			ref = issueRef(trackerName, project, number)
 		}
-	}
-	if op.verb == labelAdd.verb && slices.Contains(issue.Labels, label) {
-		// The issue already carries the label, so the tracker knows it:
-		// skip the label lookup or definition and send no update. Only an
-		// exact match counts; a GitHub label differing in case is left to
-		// the tracker's own matching below.
-		printer.StepDone(fmt.Sprintf(op.done, label, ref))
-		return nil
 	}
 	if cfg.onlyIfExists || spec != (tracker.LabelSpec{}) {
 		catalog, ok := tc.(tracker.LabelCatalog)
@@ -390,20 +374,16 @@ func issueRef(trackerName, project string, number int) string {
 // allowed. The issue is read before any label is changed, using the key built
 // from --project, so that one read precedes this check; missing
 // project information in the response is refused like a disallowed project.
-// The issue read is returned when its project is allowed. The caller
-// converts a tracker 403 from the read into a denial.
-func checkJiraIssueCurrentProject(ctx context.Context, tc tracker.Client, ref, project string, number int, fullsendDir string, reader config.PerRepoConfigReader) (*tracker.Issue, error) {
+// The caller converts a tracker 403 from the read into a denial.
+func checkJiraIssueCurrentProject(ctx context.Context, tc tracker.Client, ref, project string, number int, fullsendDir string, reader config.PerRepoConfigReader) error {
 	issue, err := tc.GetIssue(ctx, project, number)
 	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", ref, err)
+		return fmt.Errorf("read %s: %w", ref, err)
 	}
 	if issue.ProjectKey == "" {
-		return nil, issueTargetDenied("Jira issue %s did not report its project, so it cannot be checked against allowed_targets", ref)
+		return issueTargetDenied("Jira issue %s did not report its project, so it cannot be checked against allowed_targets", ref)
 	}
-	if err := checkJiraIssueTarget(issue.ProjectKey, fullsendDir, reader); err != nil {
-		return nil, err
-	}
-	return issue, nil
+	return checkJiraIssueTarget(issue.ProjectKey, fullsendDir, reader)
 }
 
 // resolveForgeIssueProject returns the repository (GitHub) or project path
@@ -417,29 +397,28 @@ func checkJiraIssueCurrentProject(ctx context.Context, tc tracker.Client, ref, p
 // reports (a transferred issue is renumbered in its destination), so the
 // label change is sent to it directly. A response without a usable URL, or
 // without a number for a different location, is refused, like a disallowed
-// project. The issue read is returned with its location. The caller
-// converts a tracker 403 from the read into a denial.
-func resolveForgeIssueProject(ctx context.Context, tc tracker.Client, trackerName string, conn config.ResolvedConnection, ref, project string, number int) (string, int, *tracker.Issue, error) {
+// project. The caller converts a tracker 403 from the read into a denial.
+func resolveForgeIssueProject(ctx context.Context, tc tracker.Client, trackerName string, conn config.ResolvedConnection, ref, project string, number int) (string, int, error) {
 	issue, err := tc.GetIssue(ctx, project, number)
 	if err != nil {
-		return "", 0, nil, fmt.Errorf("read %s: %w", ref, err)
+		return "", 0, fmt.Errorf("read %s: %w", ref, err)
 	}
 	current, ok := forgeIssueURLProject(trackerName, conn.BaseURL, issue.URL)
 	if !ok {
-		return "", 0, nil, issueTargetDenied("%s issue %s did not report its location, so it cannot be checked against allowed_targets",
+		return "", 0, issueTargetDenied("%s issue %s did not report its location, so it cannot be checked against allowed_targets",
 			trackerDisplayName(trackerName), ref)
 	}
 	if strings.EqualFold(current, project) && (issue.Number <= 0 || issue.Number == number) {
-		return project, number, issue, nil
+		return project, number, nil
 	}
 	if err := checkForgeIssueTarget(trackerName, conn, current); err != nil {
-		return "", 0, nil, err
+		return "", 0, err
 	}
 	if issue.Number <= 0 {
-		return "", 0, nil, issueTargetDenied("%s issue %s did not report its number, so it cannot be changed under its new location",
+		return "", 0, issueTargetDenied("%s issue %s did not report its number, so it cannot be changed under its new location",
 			trackerDisplayName(trackerName), ref)
 	}
-	return current, issue.Number, issue, nil
+	return current, issue.Number, nil
 }
 
 // forgeIssueURLProject extracts the repository or project path from an
