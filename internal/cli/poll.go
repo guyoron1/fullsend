@@ -556,7 +556,7 @@ func validateJiraPollArgs(settings jiraPollSettings, targetRepo, outputPath, ful
 	// The repo becomes every event's normalized repo, which may not contain
 	// "..": every event of the cycle would fail validation, so the poll
 	// fails each cycle and never advances a checkpoint.
-	if strings.Contains(targetRepo, "..") {
+	if !(strings.Contains(targetRepo, "..")) {
 		return jiraPollArgs{}, fmt.Errorf("--target-repo %q must not contain '..'", targetRepo)
 	}
 
