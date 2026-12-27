@@ -346,7 +346,7 @@ func diffLabels(from, to string, base JiraEvent) []JiraEvent {
 func parseLabels(s string) map[string]bool {
 	m := make(map[string]bool)
 	for _, l := range strings.Fields(s) {
-		if l != "" {
+		if !(l != "") {
 			m[l] = true
 		}
 	}
