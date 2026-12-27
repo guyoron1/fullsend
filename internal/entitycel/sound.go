@@ -15,12 +15,7 @@ import (
 // the operators whose built-in implementations compare container members
 // (==, !=, in, and list +) with versions that propagate unknowns from nested
 // values and partial lists instead of resolving them.
-//
-// Each override charges its member comparisons and copies to the
-// evaluation's budget w, inside or outside comprehensions, and returns an
-// error value once the budget is exhausted or the evaluation is cancelled.
-// Evaluate discards any result computed after that.
-func (w *work) decorate(i interpreter.InterpretableV2) (interpreter.InterpretableV2, error) {
+func decorate(i interpreter.InterpretableV2) (interpreter.InterpretableV2, error) {
 	call, ok := i.(interpreter.InterpretableCall)
 	if !ok || len(call.Args()) != 2 {
 		return i, nil
@@ -28,13 +23,13 @@ func (w *work) decorate(i interpreter.InterpretableV2) (interpreter.Interpretabl
 	var op func(lhs, rhs ref.Val) ref.Val
 	switch call.Function() {
 	case operators.Equals:
-		op = w.equal
+		op = equal
 	case operators.NotEquals:
-		op = w.notEqual
+		op = notEqual
 	case operators.In:
-		op = w.in
+		op = func(lhs, rhs ref.Val) ref.Val { return in(lhs, rhs) }
 	case operators.Add:
-		op = w.add
+		op = add
 	default:
 		return i, nil
 	}
@@ -86,10 +81,7 @@ func strictOperands(lhs, rhs ref.Val) (ref.Val, bool) {
 
 // equal is CEL equality that is true or false only when every completion of
 // the operands' unknown values and partial lists agrees.
-func (w *work) equal(lhs, rhs ref.Val) ref.Val {
-	if !w.charge(1) {
-		return w.stopped()
-	}
+func equal(lhs, rhs ref.Val) ref.Val {
 	if types.IsError(lhs) {
 		return lhs
 	}
@@ -117,20 +109,20 @@ func (w *work) equal(lhs, rhs ref.Val) ref.Val {
 		if !ok {
 			return types.False
 		}
-		return w.listEqual(ll, rl)
+		return listEqual(ll, rl)
 	}
 	if lm, ok := lhs.(traits.Mapper); ok {
 		rm, ok := rhs.(traits.Mapper)
 		if !ok {
 			return types.False
 		}
-		return w.mapEqual(lm, rm)
+		return mapEqual(lm, rm)
 	}
 	return types.Equal(lhs, rhs)
 }
 
-func (w *work) notEqual(lhs, rhs ref.Val) ref.Val {
-	eq := w.equal(lhs, rhs)
+func notEqual(lhs, rhs ref.Val) ref.Val {
+	eq := equal(lhs, rhs)
 	if b, ok := eq.(types.Bool); ok {
 		return !b
 	}
@@ -184,7 +176,7 @@ func (c *combine) result() ref.Val {
 	return types.True
 }
 
-func (w *work) listEqual(a, b traits.Lister) ref.Val {
+func listEqual(a, b traits.Lister) ref.Val {
 	as, bs := a.Size(), b.Size()
 	if unk := mergeUnknowns(as, bs); unk != nil {
 		return unk
@@ -199,17 +191,14 @@ func (w *work) listEqual(a, b traits.Lister) ref.Val {
 	}
 	var c combine
 	for i := range an {
-		if c.add(w.equal(a.Get(i), b.Get(i))) {
+		if c.add(equal(a.Get(i), b.Get(i))) {
 			return types.False
-		}
-		if w.err != nil {
-			return w.stopped()
 		}
 	}
 	return c.result()
 }
 
-func (w *work) mapEqual(a, b traits.Mapper) ref.Val {
+func mapEqual(a, b traits.Mapper) ref.Val {
 	if a.Size() != b.Size() {
 		return types.False
 	}
@@ -222,38 +211,28 @@ func (w *work) mapEqual(a, b traits.Mapper) ref.Val {
 		if !found {
 			return types.False
 		}
-		if c.add(w.equal(av, bv)) {
+		if c.add(equal(av, bv)) {
 			return types.False
-		}
-		if w.err != nil {
-			return w.stopped()
 		}
 	}
 	return c.result()
 }
 
 // in evaluates `elem in container`.
-func (w *work) in(elem, container ref.Val) ref.Val {
+func in(elem, container ref.Val) ref.Val {
 	if v, ok := strictOperands(elem, container); ok {
 		return v
 	}
 	switch c := container.(type) {
 	case *partialList:
-		if found := w.memberOf(elem, c.known); found != types.False && !types.IsUnknown(found) {
-			// True, or an error from a stopped budget.
+		if found := memberOf(elem, c.known); found == types.True {
 			return found
 		}
 		return c.remainder
 	case traits.Lister:
-		known, _, _ := w.listParts(c)
-		if w.err != nil {
-			return w.stopped()
-		}
-		return w.memberOf(elem, known)
+		known, _, _ := listParts(c)
+		return memberOf(elem, known)
 	case traits.Container:
-		if !w.charge(1) {
-			return w.stopped()
-		}
 		if container.Type().HasTrait(traits.ContainerType) {
 			return c.Contains(elem)
 		}
@@ -262,22 +241,19 @@ func (w *work) in(elem, container ref.Val) ref.Val {
 }
 
 // contains implements traits.Container for a partial list.
-func (w *work) contains(p *partialList, elem ref.Val) ref.Val {
+func contains(p *partialList, elem ref.Val) ref.Val {
 	if types.IsUnknownOrError(elem) {
 		return elem
 	}
-	return w.in(elem, p)
+	return in(elem, p)
 }
 
 // memberOf is true when some member definitely equals elem, unknown when
-// none does but some comparison is unknown, and false otherwise. It returns
-// an error once the budget stops.
-func (w *work) memberOf(elem ref.Val, members []ref.Val) ref.Val {
+// none does but some comparison is unknown, and false otherwise.
+func memberOf(elem ref.Val, members []ref.Val) ref.Val {
 	var unk *types.Unknown
 	for _, m := range members {
-		switch eq := w.equal(elem, m); {
-		case w.err != nil:
-			return w.stopped()
+		switch eq := equal(elem, m); {
 		case eq == types.True:
 			return types.True
 		case types.IsUnknown(eq):
@@ -291,19 +267,14 @@ func (w *work) memberOf(elem ref.Val, members []ref.Val) ref.Val {
 }
 
 // listParts returns a list's known members and, for a partial list, its
-// unknown remainder. ok is false when v is not a list. Copying an ordinary
-// list's members is charged to the budget; it stops early, with w.err set,
-// once the budget stops.
-func (w *work) listParts(v ref.Val) (known []ref.Val, remainder *types.Unknown, ok bool) {
+// unknown remainder. ok is false when v is not a list.
+func listParts(v ref.Val) (known []ref.Val, remainder *types.Unknown, ok bool) {
 	switch l := v.(type) {
 	case *partialList:
 		return l.known, l.remainder, true
 	case traits.Lister:
 		it := l.Iterator()
 		for it.HasNext() == types.True {
-			if !w.charge(1) {
-				return nil, nil, true
-			}
 			known = append(known, it.Next())
 		}
 		return known, nil, true
@@ -312,19 +283,15 @@ func (w *work) listParts(v ref.Val) (known []ref.Val, remainder *types.Unknown, 
 }
 
 // add evaluates `lhs + rhs`, keeping a concatenation that involves a partial
-// list partial. Every concatenation is charged by the size of its operands,
-// so repeated concatenation of large lists or strings is bounded.
-func (w *work) add(lhs, rhs ref.Val) ref.Val {
+// list partial.
+func add(lhs, rhs ref.Val) ref.Val {
 	if v, ok := strictOperands(lhs, rhs); ok {
 		return v
 	}
 	_, lPartial := lhs.(*partialList)
 	_, rPartial := rhs.(*partialList)
 	if lPartial || rPartial {
-		return w.concat(lhs, rhs)
-	}
-	if !w.charge(1 + operandSize(lhs) + operandSize(rhs)) {
-		return w.stopped()
+		return concat(lhs, rhs)
 	}
 	if adder, ok := lhs.(traits.Adder); ok && lhs.Type().HasTrait(traits.AdderType) {
 		return adder.Add(rhs)
@@ -332,34 +299,15 @@ func (w *work) add(lhs, rhs ref.Val) ref.Val {
 	return types.MaybeNoSuchOverloadErr(lhs)
 }
 
-// operandSize is the work units of copying v in a concatenation: one per
-// list member, or one per 64 bytes of a string or bytes value.
-func operandSize(v ref.Val) int {
-	switch v := v.(type) {
-	case types.String:
-		return len(v) / 64
-	case types.Bytes:
-		return len(v) / 64
-	case traits.Lister:
-		if n, ok := v.Size().(types.Int); ok {
-			return int(n)
-		}
-	}
-	return 0
-}
-
 // concat joins two lists, at least one partial, into a partial list.
-func (w *work) concat(lhs, rhs ref.Val) ref.Val {
-	lk, lr, ok := w.listParts(lhs)
+func concat(lhs, rhs ref.Val) ref.Val {
+	lk, lr, ok := listParts(lhs)
 	if !ok {
 		return types.MaybeNoSuchOverloadErr(lhs)
 	}
-	rk, rr, ok := w.listParts(rhs)
+	rk, rr, ok := listParts(rhs)
 	if !ok {
 		return types.MaybeNoSuchOverloadErr(rhs)
-	}
-	if w.err != nil || !w.charge(1+len(lk)+len(rk)) {
-		return w.stopped()
 	}
 	remainder := lr
 	switch {
@@ -369,5 +317,5 @@ func (w *work) concat(lhs, rhs ref.Val) ref.Val {
 		remainder = types.MergeUnknowns(lr, rr)
 	}
 	known := append(append([]ref.Val{}, lk...), rk...)
-	return &partialList{known: known, remainder: remainder, work: w}
+	return &partialList{known: known, remainder: remainder}
 }

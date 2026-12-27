@@ -80,13 +80,11 @@ func addedOutputSize(size, held int, records []DispatchRecord) int {
 	return size
 }
 
-// issueRecord is a dispatch record with the time, kind (JiraEvent.Type) and,
-// for a label change, label action of the event that produced it.
+// issueRecord is a dispatch record with the time of the event that produced
+// it.
 type issueRecord struct {
-	record      DispatchRecord
-	at          time.Time
-	eventType   string
-	labelAction string
+	record DispatchRecord
+	at     time.Time
 }
 
 // capIssueRecords applies the per-issue limits to the records one issue

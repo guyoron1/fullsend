@@ -2619,6 +2619,9 @@ func runAgent(ctx context.Context, agentName, fullsendDir, outputBase, targetRep
 		}
 		return fmt.Errorf("creating sandbox: %w", err)
 	}
+	// Anchor for waitForOpenShellFirstPoll (OpenShell #3809) before the first
+	// network request.
+	sandboxReadyAt := time.Now()
 	finalizeSandboxSpan(sandboxSpan, nil)
 
 	if len(openAIHandles) > 0 {
@@ -3173,6 +3176,13 @@ bootstrapSandbox:
 		} else {
 			printer.StepDone("Pre-agent scan passed")
 		}
+	}
+
+	// 9b-1. Let OpenShell 0.1.2's first settings poll pass before any network
+	// request; it terminates connections in flight (OpenShell #3809). Remove
+	// with openShellFirstPollSettle once the pin includes the upstream fix.
+	if _, err := waitForOpenShellFirstPoll(ctx, sandboxReadyAt, printer); err != nil {
+		return fmt.Errorf("waiting for the sandbox's first policy poll: %w", err)
 	}
 
 	// 9b-2. Pre-flight GitHub API connectivity check.
@@ -7780,14 +7790,12 @@ func injectClaudeMDPointer(sandboxName, remoteRepositoryDir string, printer *ui.
 
 // doInjectClaudeMDPointer is the testable core of injectClaudeMDPointer.
 func doInjectClaudeMDPointer(sandboxName, remoteRepositoryDir string, printer *ui.Printer, execFn sandboxExecFunc) {
-	// Single-quote the content so the shell passes its bytes through
-	// unchanged; %q would emit the trailing newline as a literal "\n".
-	writeCmd := fmt.Sprintf("printf '%%s' %s > %s", shellQuote(claudeMDPointerContent), shellQuote(remoteRepositoryDir+"/CLAUDE.md"))
+	writeCmd := fmt.Sprintf("printf '%%s' %q > %s/CLAUDE.md", claudeMDPointerContent, remoteRepositoryDir)
 	if _, _, _, err := execFn(sandboxName, writeCmd, 5*time.Second); err != nil {
 		printer.StepWarn("Could not inject CLAUDE.md: " + err.Error())
 		return
 	}
-	excludeCmd := fmt.Sprintf("echo 'CLAUDE.md' >> %s", shellQuote(remoteRepositoryDir+"/.git/info/exclude"))
+	excludeCmd := fmt.Sprintf("echo 'CLAUDE.md' >> %s/.git/info/exclude", remoteRepositoryDir)
 	if _, _, _, err := execFn(sandboxName, excludeCmd, 5*time.Second); err != nil {
 		printer.StepWarn("Could not add CLAUDE.md to git exclude: " + err.Error())
 	}

@@ -631,7 +631,7 @@ func provisionOwnRoles(ctx context.Context, cfg RoleProvisionConfig, reg gitlabr
 			result.Failed = append(result.Failed, RoleProvisionFailure{
 				Role:   rec.Name,
 				Secret: secret,
-				Reason: failureReason(roleTokenCreationFailureReason(err), err),
+				Reason: failureReason("project access token creation failed", err),
 			})
 			continue
 		}

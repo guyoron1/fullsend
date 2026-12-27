@@ -238,10 +238,8 @@ func runAgentSet(fullsendDir, agentName string, f agentSetFlags, printer *ui.Pri
 		return fmt.Errorf("agent set applies to per-repo configs; %s is an org config", configPath)
 	}
 
-	// Seed from the overlay's own entry so an unset flag keeps this
-	// layer's value: starting from the merged view would freeze the
-	// parent layer's settings (e.g. a base model) into this config.
-	current, _ := config.AgentSettingsFor(localAgentEntries(cfg), agentName)
+	// Start from the current effective values so an unset flag keeps them.
+	current, _ := config.AgentSettingsFor(cfg.AgentEntries(), agentName)
 	runtimeName, model, effort := current.Runtime, current.Model, current.Effort
 	if f.runtimeSet {
 		runtimeName = f.runtime
@@ -253,10 +251,14 @@ func runAgentSet(fullsendDir, agentName string, f agentSetFlags, printer *ui.Pri
 		effort = f.effort
 	}
 
+	// Seed from the overlay's own entry: writing the merged map back
+	// would freeze the parent layer's entries into this config.
+	localSubagents, _ := config.AgentSettingsFor(localAgentEntries(cfg), agentName)
+
 	var subagents map[string]*string
-	if current.Subagents != nil {
-		subagents = make(map[string]*string, len(current.Subagents))
-		for k, v := range current.Subagents {
+	if localSubagents.Subagents != nil {
+		subagents = make(map[string]*string, len(localSubagents.Subagents))
+		for k, v := range localSubagents.Subagents {
 			// A nil value is a tombstone; carry it over rather than
 			// dereferencing it.
 			if v == nil {
@@ -321,10 +323,7 @@ func runAgentSet(fullsendDir, agentName string, f agentSetFlags, printer *ui.Pri
 	}
 	printer.StepDone(msg)
 	if f.subagentSet {
-		// The warning needs the effective runtime, which an unset local
-		// value inherits from the parent layer.
-		effective, _ := config.AgentSettingsFor(cfg.AgentEntries(), agentName)
-		warnOpenAISubagentWithoutProvider(cfg, absDir, agentName, effective.Runtime, subagents, printer)
+		warnOpenAISubagentWithoutProvider(cfg, absDir, agentName, runtimeName, subagents, printer)
 	}
 	return nil
 }

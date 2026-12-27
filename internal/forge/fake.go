@@ -402,11 +402,6 @@ type FakeClient struct {
 	// Key is "owner/repo", checked before the generic Errors map.
 	CreateBranchErrors map[string]error
 
-	// CreateBranchFromSHAErrors injects per-commit errors for
-	// CreateBranchFromSHA. Key is "owner/repo/sha", checked before the
-	// generic Errors map.
-	CreateBranchFromSHAErrors map[string]error
-
 	// DeleteFilesErrors injects per-repo errors for DeleteFiles.
 	// Key is "owner/repo", checked before the generic Errors map.
 	DeleteFilesErrors map[string]error
@@ -1220,11 +1215,6 @@ func (f *FakeClient) CreateBranchFromSHA(_ context.Context, owner, repo, branchN
 
 	if f.CreateBranchErrors != nil {
 		if e, ok := f.CreateBranchErrors[owner+"/"+repo]; ok {
-			return e
-		}
-	}
-	if f.CreateBranchFromSHAErrors != nil {
-		if e, ok := f.CreateBranchFromSHAErrors[owner+"/"+repo+"/"+sha]; ok {
 			return e
 		}
 	}
@@ -2455,29 +2445,19 @@ func (f *FakeClient) ListPullRequestReviewThreads(_ context.Context, owner, repo
 			for i := range threads.Threads {
 				t := &threads.Threads[i]
 				t.Comments = slices.Clone(t.Comments)
-				t.Side = clonePtr(t.Side)
-				t.Line = clonePtr(t.Line)
-				t.StartSide = clonePtr(t.StartSide)
-				t.StartLine = clonePtr(t.StartLine)
-				t.OriginalLine = clonePtr(t.OriginalLine)
-				t.OriginalStartLine = clonePtr(t.OriginalStartLine)
-				t.OldLine = clonePtr(t.OldLine)
-				t.NewLine = clonePtr(t.NewLine)
-				t.IsOutdated = clonePtr(t.IsOutdated)
+				if t.Line != nil {
+					l := *t.Line
+					t.Line = &l
+				}
+				if t.OriginalLine != nil {
+					l := *t.OriginalLine
+					t.OriginalLine = &l
+				}
 			}
 			return threads, nil
 		}
 	}
 	return ReviewThreadPage{}, nil
-}
-
-// clonePtr returns a pointer to a copy of *p, or nil when p is nil.
-func clonePtr[T any](p *T) *T {
-	if p == nil {
-		return nil
-	}
-	v := *p
-	return &v
 }
 
 func (f *FakeClient) DismissPullRequestReview(_ context.Context, owner, repo string, number, reviewID int, message string) error {

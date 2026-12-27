@@ -219,17 +219,7 @@ func runLint(cmd *cobra.Command, fullsendDir, forgeFlag, only string, strict, of
 
 	forgePlatform, err := detectForgePlatform(forgeFlag, cfg)
 	if err != nil {
-		if forgeFlag != "" {
-			return fmt.Errorf("invalid --forge flag: %w", err)
-		}
-		// Invalid config.forge is a semantic config error, not a flag
-		// usage error. Leave the platform empty; do not invent a fallback.
-		emitter.diagnostic("config", harness.Diagnostic{
-			Code:     lintCodeConfigInvalid,
-			Severity: harness.SeverityError,
-			Field:    "forge",
-			Message:  err.Error(),
-		})
+		return fmt.Errorf("invalid --forge flag: %w", err)
 	}
 
 	composeGitToken, tokenErr := resolveToken()
@@ -413,11 +403,7 @@ func runLint(cmd *cobra.Command, fullsendDir, forgeFlag, only string, strict, of
 				continue
 			}
 		}
-		// reservedSandboxEnvDiagnostics rides along, as in run and lock: it
-		// names the env.sandbox keys a run will drop instead of exporting
-		// them (#3373). h has not had env.runner merged into RunnerEnv, so
-		// the warning reflects the declared YAML.
-		for _, diag := range append(h.Lint(), reservedSandboxEnvDiagnostics(h)...) {
+		for _, diag := range h.Lint() {
 			emitter.diagnostic(agentName, diag)
 		}
 		// Same file validation as fullsend run, so lint catches at commit

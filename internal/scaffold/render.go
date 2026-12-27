@@ -100,7 +100,7 @@ func resolvedUpstreamRepo(opts RenderOptions) string {
 func resolvedRefWithComment(opts RenderOptions) string {
 	ref := resolvedRef(opts)
 	if opts.UpstreamTag != "" && opts.UpstreamTag != ref {
-		return ref + "  # " + opts.UpstreamTag
+		return ref + " # " + opts.UpstreamTag
 	}
 	return ref
 }
@@ -112,7 +112,7 @@ func reusableWorkflowUses(stage string, opts RenderOptions) string {
 	ref := resolvedRef(opts)
 	uses := resolvedUpstreamRepo(opts) + "/.github/workflows/reusable-" + stage + ".yml@" + ref
 	if opts.UpstreamTag != "" && opts.UpstreamTag != ref {
-		uses += "  # " + opts.UpstreamTag
+		uses += " # " + opts.UpstreamTag
 	}
 	return uses
 }
@@ -124,7 +124,7 @@ func reusableDispatchUses(opts RenderOptions) string {
 	ref := resolvedRef(opts)
 	uses := resolvedUpstreamRepo(opts) + "/.github/workflows/reusable-dispatch.yml@" + ref
 	if opts.UpstreamTag != "" && opts.UpstreamTag != ref {
-		uses += "  # " + opts.UpstreamTag
+		uses += " # " + opts.UpstreamTag
 	}
 	return uses
 }

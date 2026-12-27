@@ -13,7 +13,7 @@ import (
 	"github.com/fullsend-ai/fullsend/internal/mintcore/mintconsts"
 )
 
-var mintTokenPattern = regexp.MustCompile(`^[a-zA-Z0-9._-]+$`)
+var mintTokenPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
 
 func newMintTokenCmd() *cobra.Command {
 	var (

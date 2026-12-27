@@ -390,15 +390,9 @@ func (e *APIError) Error() string {
 
 // IsTransient reports whether the API error represents a transient
 // failure that may succeed on retry: server errors (500–504) and
-// rate limits (429). An error whose rate-limit backoff was cut short by
-// the caller's context (cause set) is not transient: retrying after the
-// context was cancelled or its deadline passed would defy caller intent.
-// This method satisfies the transientReporter interface used by
-// forge.IsTransient.
+// rate limits (429). This method satisfies the transientReporter
+// interface used by forge.IsTransient.
 func (e *APIError) IsTransient() bool {
-	if e.cause != nil {
-		return false
-	}
 	return e.StatusCode == http.StatusTooManyRequests ||
 		(e.StatusCode >= 500 && e.StatusCode <= 504)
 }
@@ -681,7 +675,7 @@ func (c *LiveClient) doRequest(ctx context.Context, method, path string, content
 				half := base / 2
 				delay := half + time.Duration(randutil.Int64N(int64(half)+1))
 				select {
-				case <-c.afterFunc(delay):
+				case <-time.After(delay):
 				case <-ctx.Done():
 					return nil, ctx.Err()
 				}
@@ -1781,15 +1775,14 @@ func (c *LiveClient) commitFilesWithRetry(ctx context.Context, owner, repo, bran
 
 // retryCommitOp runs op up to three times while it fails with a retriable
 // commit error (see isRetriableCommitError), with a jittered delay between
-// attempts that doubles on each retry (100-500ms, then 200-1000ms) so
-// replication lag has longer to settle before the last attempt.
+// attempts.
 func retryCommitOp[T any](ctx context.Context, c *LiveClient, label string, op func() (T, error)) (T, error) {
 	const maxAttempts = 3
 	var result T
 	var err error
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		if attempt > 0 {
-			jitter := time.Duration(100+randutil.IntN(400)) * time.Millisecond << (attempt - 1)
+			jitter := time.Duration(100+randutil.IntN(400)) * time.Millisecond
 			select {
 			case <-ctx.Done():
 				var zero T
@@ -2068,13 +2061,12 @@ func (c *LiveClient) commitFilesTo(ctx context.Context, owner, repo, branch, mes
 	}
 	newTreeResp, err := c.post(ctx, fmt.Sprintf("/repos/%s/%s/git/trees", owner, repo), treePayload)
 	if err != nil {
-		// A transient 422 (see isTransientTreeError) — a base_tree SHA
-		// that went stale, a just-created blob not yet visible, or a
-		// GitHub-side timeout — is the same class of race as a
+		// A 422 "Tree SHA does not exist" means the base_tree SHA went
+		// stale between when we read it and now — same class of race as
 		// non-fast-forward on the ref update. Wrap it so
 		// commitFilesWithRetry retries the entire operation from scratch.
 		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity && isTransientTreeError(apiErr) {
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity && isStaleTreeSHAError(apiErr) {
 			return false, fmt.Errorf("create tree: %w: %w", forge.ErrNonFastForward, err)
 		}
 		return false, fmt.Errorf("create tree: %w", wrapForbidden(err))
@@ -2094,9 +2086,9 @@ func (c *LiveClient) commitFilesTo(ctx context.Context, owner, repo, branch, mes
 	}
 	newCommitResp, err := c.post(ctx, fmt.Sprintf("/repos/%s/%s/git/commits", owner, repo), commitPayload)
 	if err != nil {
-		// Same transient 422s as the create-tree step above.
+		// Same stale-SHA race as the create-tree step above.
 		var apiErr *APIError
-		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity && isTransientTreeError(apiErr) {
+		if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity && isStaleTreeSHAError(apiErr) {
 			return false, fmt.Errorf("create commit: %w: %w", forge.ErrNonFastForward, err)
 		}
 		return false, fmt.Errorf("create commit: %w", wrapForbidden(err))
@@ -2109,9 +2101,8 @@ func (c *LiveClient) commitFilesTo(ctx context.Context, owner, repo, branch, mes
 	}
 
 	// 9. Update branch ref to point to new commit.
-	// A 422 may indicate branch protection, a non-fast-forward
-	// (concurrent modification race), or a just-created commit not yet
-	// visible to the refs endpoint (replication lag).
+	// A 422 may indicate branch protection or a non-fast-forward
+	// (concurrent modification race).
 	refPayload := map[string]string{
 		"sha": newCommit.SHA,
 	}
@@ -2126,10 +2117,7 @@ func (c *LiveClient) commitFilesTo(ctx context.Context, owner, repo, branch, mes
 				}
 				return false, fmt.Errorf("update ref: %w: %w", forge.ErrBranchProtected, err)
 			}
-			// A commit not yet visible is the same class of race as the
-			// transient create-tree/create-commit 422s above: wrap it so
-			// commitFilesWithRetry retries the entire operation from scratch.
-			if isNonFastForwardError(apiErr) || isObjectNotYetVisibleError(apiErr) {
+			if isNonFastForwardError(apiErr) {
 				return false, fmt.Errorf("update ref: %w: %w", forge.ErrNonFastForward, err)
 			}
 		}
@@ -2273,14 +2261,6 @@ func isNonFastForwardError(apiErr *APIError) bool {
 	return strings.Contains(msg, "not a fast forward") || strings.Contains(msg, "not a fast-forward")
 }
 
-// isObjectNotYetVisibleError checks whether a 422 APIError from the
-// update-ref step says "Object does not exist": the commit created moments
-// earlier is not yet visible to the refs endpoint (replication lag), as
-// seen during fresh behaviour-test repository setup.
-func isObjectNotYetVisibleError(apiErr *APIError) bool {
-	return strings.Contains(lowerAPIErrorText(apiErr), "object does not exist")
-}
-
 // isStaleTreeSHAError checks whether a 422 APIError indicates a stale
 // tree SHA — the base_tree or tree parameter references an object that no
 // longer exists (e.g. due to concurrent branch operations during parallel
@@ -2288,23 +2268,6 @@ func isObjectNotYetVisibleError(apiErr *APIError) bool {
 // update and should be retried from scratch.
 func isStaleTreeSHAError(apiErr *APIError) bool {
 	return strings.Contains(lowerAPIErrorText(apiErr), "tree sha does not exist")
-}
-
-// isTransientTreeError checks whether a 422 APIError from the create-tree
-// or create-commit step is transient and worth retrying from scratch:
-//   - a stale tree SHA (see isStaleTreeSHAError);
-//   - "tree.sha <sha> is not a valid blob": a blob created moments earlier
-//     is not yet visible to the tree endpoint (replication lag);
-//   - "Sorry, your request timed out": a GitHub-side timeout.
-//
-// Other 422s (validation failures) are not transient.
-func isTransientTreeError(apiErr *APIError) bool {
-	if isStaleTreeSHAError(apiErr) {
-		return true
-	}
-	msg := lowerAPIErrorText(apiErr)
-	return strings.Contains(msg, "is not a valid blob") ||
-		strings.Contains(msg, "request timed out")
 }
 
 func isAlreadyExistsError(apiErr *APIError) bool {
@@ -5064,13 +5027,8 @@ func (c *LiveClient) ListPullRequestReviewThreads(ctx context.Context, owner, re
 						id
 						isResolved
 						path
-						diffSide
 						line
-						startDiffSide
-						startLine
 						originalLine
-						originalStartLine
-						isOutdated
 						resolvedBy { login __typename }
 						comments(first: 100) {
 							pageInfo { hasNextPage }
@@ -5087,17 +5045,12 @@ func (c *LiveClient) ListPullRequestReviewThreads(ctx context.Context, owner, re
 	}`
 
 	type gqlThread struct {
-		ID                string  `json:"id"`
-		IsResolved        bool    `json:"isResolved"`
-		Path              string  `json:"path"`
-		DiffSide          string  `json:"diffSide"`
-		Line              *int    `json:"line"`
-		StartDiffSide     *string `json:"startDiffSide"`
-		StartLine         *int    `json:"startLine"`
-		OriginalLine      *int    `json:"originalLine"`
-		OriginalStartLine *int    `json:"originalStartLine"`
-		IsOutdated        bool    `json:"isOutdated"`
-		ResolvedBy        *struct {
+		ID           string `json:"id"`
+		IsResolved   bool   `json:"isResolved"`
+		Path         string `json:"path"`
+		Line         *int   `json:"line"`
+		OriginalLine *int   `json:"originalLine"`
+		ResolvedBy   *struct {
 			Login string `json:"login"`
 			Type  string `json:"__typename"`
 		} `json:"resolvedBy"`
@@ -5196,28 +5149,9 @@ func (c *LiveClient) ListPullRequestReviewThreads(ctx context.Context, owner, re
 				ResolvedByRole:    normevent.RoleNone,
 				IsResolved:        thread.IsResolved,
 				Path:              thread.Path,
-				Side:              githubDiffSide(thread.DiffSide),
 				Line:              thread.Line,
-				StartLine:         thread.StartLine,
 				OriginalLine:      thread.OriginalLine,
-				OriginalStartLine: thread.OriginalStartLine,
-				IsOutdated:        &thread.IsOutdated,
 				CommentsTruncated: thread.Comments.PageInfo.HasNextPage,
-			}
-			// Outdated multi-line threads have a null startLine but may still
-			// report startDiffSide and originalStartLine, so do not gate on
-			// startLine.
-			if thread.StartDiffSide != nil {
-				converted.StartSide = githubDiffSide(*thread.StartDiffSide)
-			}
-			// GitHub reports the current line on one side only.
-			if converted.Side != nil && thread.Line != nil {
-				line := *thread.Line
-				if *converted.Side == forge.DiffSideLeft {
-					converted.OldLine = &line
-				} else {
-					converted.NewLine = &line
-				}
 			}
 			if thread.ResolvedBy != nil {
 				converted.ResolvedBy = thread.ResolvedBy.Login
@@ -5251,21 +5185,6 @@ func (c *LiveClient) ListPullRequestReviewThreads(ctx context.Context, owner, re
 		}
 	}
 	return result, nil
-}
-
-// githubDiffSide maps GitHub's DiffSide enum (LEFT, RIGHT) to the normalized
-// forge.DiffSide. Unknown or empty values map to nil.
-func githubDiffSide(side string) *forge.DiffSide {
-	var normalized forge.DiffSide
-	switch side {
-	case "LEFT":
-		normalized = forge.DiffSideLeft
-	case "RIGHT":
-		normalized = forge.DiffSideRight
-	default:
-		return nil
-	}
-	return &normalized
 }
 
 // DismissPullRequestReview dismisses a review, changing its state to DISMISSED.
@@ -5345,14 +5264,14 @@ func (c *LiveClient) UpdatePullRequestBranch(ctx context.Context, owner, repo st
 // through so the caller can retry the merge (which will get another 409 if
 // the update still hasn't landed).
 func (c *LiveClient) awaitBranchUpdate(ctx context.Context, owner, repo string, number int, oldSHA string) error {
-	deadline := c.afterFunc(mergeRetryPollTimeout)
+	deadline := time.After(mergeRetryPollTimeout)
 	for {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-deadline:
 			return nil // timed out; let the caller retry the merge
-		case <-c.afterFunc(mergeRetryPollInterval):
+		case <-time.After(mergeRetryPollInterval):
 			newSHA, err := c.GetPullRequestHeadSHA(ctx, owner, repo, number)
 			if err != nil {
 				continue // transient error; keep polling
@@ -5792,11 +5711,6 @@ func (c *LiveClient) ListOrgInstallations(ctx context.Context, org string) ([]fo
 			AppID       int               `json:"app_id"`
 			AppSlug     string            `json:"app_slug"`
 			Permissions map[string]string `json:"permissions"`
-			App         struct {
-				Owner struct {
-					Login string `json:"login"`
-				} `json:"owner"`
-			} `json:"app"`
 		} `json:"installations"`
 	}
 	if err := decodeJSON(resp, &result); err != nil {
@@ -5806,11 +5720,10 @@ func (c *LiveClient) ListOrgInstallations(ctx context.Context, org string) ([]fo
 	installs := make([]forge.Installation, len(result.Installations))
 	for i, inst := range result.Installations {
 		installs[i] = forge.Installation{
-			ID:            inst.ID,
-			AppID:         inst.AppID,
-			AppSlug:       inst.AppSlug,
-			AppOwnerLogin: inst.App.Owner.Login,
-			Permissions:   inst.Permissions,
+			ID:          inst.ID,
+			AppID:       inst.AppID,
+			AppSlug:     inst.AppSlug,
+			Permissions: inst.Permissions,
 		}
 	}
 	return installs, nil
@@ -6122,27 +6035,6 @@ func (c *LiveClient) ListInheritedRepoVariables(ctx context.Context, owner, repo
 		resp, err := c.get(ctx, path)
 		if err != nil {
 			var apiErr *APIError
-			if page == 1 && errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusUnprocessableEntity {
-				// GitHub returns 422 for personal repositories, which cannot
-				// inherit organization variables. Verify ownership before
-				// treating this as empty: an organization error must not hide
-				// inherited credentials from the caller's safety checks.
-				var metadata struct {
-					Owner struct {
-						Login string `json:"login"`
-						Type  string `json:"type"`
-					} `json:"owner"`
-				}
-				ownerResp, ownerErr := c.get(ctx, fmt.Sprintf("/repos/%s/%s", owner, repo))
-				if ownerErr == nil {
-					ownerErr = decodeJSON(ownerResp, &metadata)
-				}
-				if ownerErr != nil {
-					err = errors.Join(err, fmt.Errorf("verify repository owner: %w", ownerErr))
-				} else if metadata.Owner.Type == "User" && strings.EqualFold(metadata.Owner.Login, owner) {
-					return nil, nil
-				}
-			}
 			if errors.As(err, &apiErr) && apiErr.StatusCode == http.StatusForbidden && !IsRateLimitError(err) {
 				return nil, fmt.Errorf("list inherited repo variables page %d: %w: %w", page, forge.ErrForbidden, err)
 			}

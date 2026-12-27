@@ -317,12 +317,8 @@ func GitLabScheduleReactivationDeferral(ctx context.Context, client forge.Client
 	if !landed {
 		return "compatible agent and poll templates have not landed on the default branch"
 	}
-	refusal, err := gitlabRestrictionDeliveryProblem(ctx, client, owner, repo)
-	if err != nil {
-		return "could not verify the pipeline-variable override restriction: " + err.Error()
-	}
-	if refusal != "" {
-		return refusal
+	if err := requireGitLabRestrictionBeforeDelivery(ctx, client, owner, repo); err != nil {
+		return "the pipeline-variable override restriction is not verified as no_one_allowed, and the manifest does not set allow_insecure_pipeline_variables"
 	}
 	project, err := client.GetRepo(ctx, owner, repo)
 	if err != nil || project == nil || project.DefaultBranch == "" {

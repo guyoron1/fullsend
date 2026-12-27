@@ -1180,7 +1180,6 @@ func runReposInstallWithReport(ctx context.Context, opts *reposInstallConfig, re
 			})
 		if rc.Forge == repos.ForgeGitLab {
 			meta.CommitMsg += " [skip ci]"
-			meta.PRTitle += " [skip ci]"
 		}
 		// The trailer goes after [skip ci] so it stays the last paragraph
 		// of the commit message, where git trailer parsing expects it.

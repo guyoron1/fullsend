@@ -682,11 +682,14 @@ func (c *LiveClient) postInlineComments(ctx context.Context, proj string, number
 			fetched, err := c.getMergeRequestDiffRefs(ctx, proj, number)
 			if err == nil {
 				refs = fetched
-			} else {
-				// No error here is an expected fallback trigger, and every one
-				// downgrades the whole batch of inline discussions to notes, so
-				// always leave a diagnostic trail.
-				log.Printf("get merge request !%d diff refs failed, falling back to notes: %q", number, err)
+			} else if forge.IsTransient(err) {
+				// A transient failure here (5xx, rate limit, network) would
+				// otherwise silently downgrade every inline discussion in
+				// this batch to a note with no diagnostic trail. Non-transient
+				// errors (e.g. 404 in test stubs) continue to fall back
+				// silently, matching postDiffDiscussion's own error handling
+				// below.
+				log.Printf("get merge request !%d diff refs failed, falling back to notes: %v", number, err)
 			}
 			break
 		}
@@ -694,19 +697,16 @@ func (c *LiveClient) postInlineComments(ctx context.Context, proj string, number
 
 	for _, rc := range comments {
 		if rc.Line > 0 && refs.usable(commitSHA) {
-			err := c.postDiffDiscussion(ctx, proj, number, refs, rc)
-			if err == nil {
+			if err := c.postDiffDiscussion(ctx, proj, number, refs, rc); err == nil {
 				continue
-			}
-			// Only a 400 (GitLab rejecting the diff position) is the
-			// expected, silent fallback. Everything else — 401/403/429,
-			// 5xx, transport failures, context cancellation — is logged
-			// before the note path below. forge.IsTransient and
-			// forge.IsDefinitiveRejection are both too coarse here.
-			// %q keeps server-controlled text on one log line.
-			var apiErr *APIError
-			if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusBadRequest {
-				log.Printf("post diff discussion on !%d (%q:%d) failed, falling back to note: %q", number, rc.Path, rc.Line, err)
+			} else if forge.IsTransient(err) {
+				// A 4xx here means GitLab rejected the diff position,
+				// which is an expected, silent fallback case handled by
+				// the note path below. forge.IsTransient(err) instead
+				// means a 5xx, rate limit, or network failure — that may
+				// indicate a systemic Discussions API problem, so log it
+				// rather than letting it degrade unnoticed to a note.
+				log.Printf("post diff discussion on !%d (%s:%d) failed, falling back to note: %v", number, rc.Path, rc.Line, err)
 			}
 		}
 		if err := c.postInlineNote(ctx, proj, number, rc); err != nil {
@@ -868,37 +868,6 @@ func (c *LiveClient) ListPullRequestReviews(ctx context.Context, owner, repo str
 	return result, nil
 }
 
-// gitlabLineRangePoint is one end of a GitLab multi-line position range.
-type gitlabLineRangePoint struct {
-	Type    string `json:"type"`
-	OldLine *int   `json:"old_line"`
-	NewLine *int   `json:"new_line"`
-}
-
-// gitlabSideLine maps a GitLab diff position to the normalized side and the
-// line number on that side. lineType is a line_range point's "old" or "new"
-// type; it is empty for unchanged context lines and for the top-level
-// position, in which case the new side wins whenever a new line exists. A
-// position with only old_line is a removed line on the left side.
-func gitlabSideLine(lineType string, oldLine, newLine *int) (*forge.DiffSide, *int) {
-	var side forge.DiffSide
-	var line *int
-	switch {
-	case lineType == "old" && oldLine != nil:
-		side, line = forge.DiffSideLeft, oldLine
-	case lineType == "new" && newLine != nil:
-		side, line = forge.DiffSideRight, newLine
-	case newLine != nil:
-		side, line = forge.DiffSideRight, newLine
-	case oldLine != nil:
-		side, line = forge.DiffSideLeft, oldLine
-	default:
-		return nil, nil
-	}
-	value := *line
-	return &side, &value
-}
-
 type gitlabDiscussionActor struct {
 	ID       int    `json:"id"`
 	Username string `json:"username"`
@@ -983,13 +952,10 @@ func (c *LiveClient) ListPullRequestReviewThreads(ctx context.Context, owner, re
 				Author     gitlabDiscussionActor  `json:"author"`
 				ResolvedBy *gitlabDiscussionActor `json:"resolved_by"`
 				Position   *struct {
-					NewPath   string `json:"new_path"`
-					OldPath   string `json:"old_path"`
-					NewLine   *int   `json:"new_line"`
-					OldLine   *int   `json:"old_line"`
-					LineRange *struct {
-						Start *gitlabLineRangePoint `json:"start"`
-					} `json:"line_range"`
+					NewPath string `json:"new_path"`
+					OldPath string `json:"old_path"`
+					NewLine *int   `json:"new_line"`
+					OldLine *int   `json:"old_line"`
 				} `json:"position"`
 			} `json:"notes"`
 		}
@@ -1055,16 +1021,8 @@ func (c *LiveClient) ListPullRequestReviewThreads(ctx context.Context, owner, re
 					} else if thread.Path == "" {
 						thread.Path = note.Position.OldPath
 					}
-					thread.OldLine = note.Position.OldLine
-					thread.NewLine = note.Position.NewLine
-					thread.Side, thread.Line = gitlabSideLine("", note.Position.OldLine, note.Position.NewLine)
-					thread.StartSide, thread.StartLine = nil, nil
-					if lr := note.Position.LineRange; lr != nil && lr.Start != nil {
-						startSide, startLine := gitlabSideLine(lr.Start.Type, lr.Start.OldLine, lr.Start.NewLine)
-						if startLine != nil && (thread.Line == nil || *startLine != *thread.Line || *startSide != *thread.Side) {
-							thread.StartSide, thread.StartLine = startSide, startLine
-						}
-					}
+					thread.Line = note.Position.NewLine
+					thread.OriginalLine = note.Position.OldLine
 				}
 			}
 			result.Threads = append(result.Threads, thread)
