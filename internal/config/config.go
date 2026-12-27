@@ -954,18 +954,6 @@ func ValidateAgentEntries(agents []AgentEntry, allowlist []string) error {
 	return validateAgentEntries(agents, allowlist, true, true)
 }
 
-// ValidateAgentEntriesAt is ValidateAgentEntries for a subset of a
-// config's agents list: positions[i] is agents[i]'s index in the full
-// list, and errors report it as agents[N] so they point at the entry in
-// config.yaml rather than its index within the subset. positions must
-// have one element per entry.
-func ValidateAgentEntriesAt(agents []AgentEntry, positions []int, allowlist []string) error {
-	if len(positions) != len(agents) {
-		return fmt.Errorf("internal error: %d agent positions for %d agent entries", len(positions), len(agents))
-	}
-	return validateAgentEntriesAt(agents, positions, allowlist, true, true)
-}
-
 // validateAgentEntries is ValidateAgentEntries with two checks made
 // conditional for repos.yaml config overlay validation (ADR 0122), where
 // the resolved allowlist or the parent's registered agents may not be
@@ -984,13 +972,6 @@ func ValidateAgentEntriesAt(agents []AgentEntry, positions []int, allowlist []st
 // self-contained agent list (a per-repo config with its full parent
 // chain resolved).
 func validateAgentEntries(agents []AgentEntry, allowlist []string, enforceAllowlist, requireBuiltinName bool) error {
-	return validateAgentEntriesAt(agents, nil, allowlist, enforceAllowlist, requireBuiltinName)
-}
-
-// validateAgentEntriesAt is validateAgentEntries reporting agents[k] as
-// agents[positions[k]] when positions is non-nil (see
-// ValidateAgentEntriesAt).
-func validateAgentEntriesAt(agents []AgentEntry, positions []int, allowlist []string, enforceAllowlist, requireBuiltinName bool) error {
 	// seen tracks agent names for duplicate detection. Each state
 	// (enabled/disabled) is tracked independently so that exactly one
 	// disable-then-enable or enable-then-disable pair is accepted while
@@ -1000,12 +981,7 @@ func validateAgentEntriesAt(agents []AgentEntry, positions []int, allowlist []st
 		seenDisabled bool
 	}
 	seen := make(map[string]seenState, len(agents))
-	for k, entry := range agents {
-		// i is the index errors report for the entry.
-		i := k
-		if positions != nil {
-			i = positions[k]
-		}
+	for i, entry := range agents {
 		// A suppression-only entry (enabled: false, no source) is valid —
 		// it exists solely to disable a scaffold default by name.
 		if entry.Source == "" && !entry.IsEnabled() {
