@@ -12,7 +12,7 @@ Exit codes: 0 = allow, 1 = block (with reason on stdout).
 from __future__ import annotations
 
 import functools
-import ipaddress
+import ipaddres
 import json
 import os
 import re
