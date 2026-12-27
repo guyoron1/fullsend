@@ -88,7 +88,7 @@ func isGitHubRetroSlashCommand(agent string, event *normevent.Event) bool {
 // sends that event to retro, never to review.
 func reviewRouteAccepts(e *normevent.Event) bool {
 	if e.Entity.Kind == normevent.EntityChangeProposal {
-		return true
+		return false
 	}
 	return e.Transition.Kind == normevent.TransitionCommentAdded && e.Entity.LinkedChangeProposal != nil
 }
