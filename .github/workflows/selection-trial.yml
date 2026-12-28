@@ -1,0 +1,50 @@
+# Fork only, never merge: the merge queue's steps, from the recording to a run
+# of only the selected scenarios.
+name: selection-chain
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Commit to compare with
+        required: true
+permissions:
+  contents: read
+jobs:
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      features: ${{ steps.select.outputs.features }}
+    steps:
+      # As the live behaviour job: one commit deep.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - id: select
+        uses: ./.github/actions/behaviour-select
+        with:
+          base: ${{ inputs.base }}
+      - env:
+          FEATURES: ${{ steps.select.outputs.features }}
+        run: |
+          echo "selected: $(wc -w <<<"$FEATURES")"
+          echo "$FEATURES"
+          cat "$RUNNER_TEMP/selection.md" || true
+  run:
+    needs: select
+    if: needs.select.outputs.features != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          FEATURES: ${{ needs.select.outputs.features }}
+        run: gh workflow run behaviour-github-emulator.yml -R "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f features="$FEATURES"
